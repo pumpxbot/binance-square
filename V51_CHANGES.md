@@ -1,0 +1,1 @@
+V51: Chart-only rewriting now varies voice, length and conversational rhythm per source URL. Casual slang and punctuation are optional and context-dependent, never mandatory. Preserves source facts and 110-word safety limit. Normal news rewriting, scoring, screenshots, posting, and sleep unchanged.

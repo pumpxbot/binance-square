@@ -1,0 +1,1 @@
+V50: Small embedded TradingView play badge removal before legacy detection; concise chart-only rewrite with 110-word maximum and corrective pass. Other pipelines unchanged.\n

@@ -1,0 +1,1 @@
+V31: TradingView chart extraction fix. Always capture the actual wide chart image before trusting RSS image metadata. Reject avatars, logos, portraits, and small/square images. Fail closed (no unrelated image) if a chart cannot be captured. Existing saved drafts are not retroactively modified. Requires Playwright Chromium.

@@ -1,0 +1,1 @@
+V45: Chart token matching for standalone BTC, BTC1!, ETHBTC and other configured TradingView pairs; TradingView fetch diagnostics show latest source URL, published time, new URLs and duplicate URLs per scan. No change to screenshot, sleep, publishing, AI, or settings.

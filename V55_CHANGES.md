@@ -1,0 +1,1 @@
+V55: Chart-post LaTeX cleanup only. Converts common TradingView math notation such as $\text{B}$ and $\psi$ to readable plain text, and numeric $72.7K$ to $72.7K. Preserves $BTC cashtags and regular prices. Applied after each AI rewrite/correction pass. Keeps V54 post memory and all V53 image/play-removal functions unchanged. No changes to manual Create Draft score bypass.

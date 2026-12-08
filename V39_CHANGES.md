@@ -1,0 +1,1 @@
+V39: Added read-only Fetch & Filter Diagnostics to Filtered Feeds. TradingView and RSS scan counts, fetched entries, fetch duration, errors; candidate/filter/AI counts. Rejected feed list automatically clears at 100 rows. No AI prompts, scoring thresholds, publishing, or sleep timing changed.

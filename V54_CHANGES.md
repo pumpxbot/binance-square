@@ -1,0 +1,1 @@
+V54: Published post history context (last 10), hashtag/opening variation, no duplicate BTC $BTC, natural blank-line guidance. Existing modes/settings and V53 image fix retained. History is drawn from persistent published_posts database.

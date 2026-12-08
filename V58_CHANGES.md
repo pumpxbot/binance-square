@@ -1,0 +1,1 @@
+V58: Opportunity Scanner automatically falls back to public Bybit spot market data when Binance returns HTTP 451 or is unavailable. No API key required. Existing scanner rules, review-only status, UI, and all other bot workflows preserved. Binance and Bybit may differ in pair availability and candles. Provider shown in API status.

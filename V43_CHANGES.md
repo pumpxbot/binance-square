@@ -1,0 +1,1 @@
+V43: Added Export Filtered Feeds (CSV) button to Filtered & Skipped Feeds. Exports all currently retained entries (not just visible search/filter results) with created, source, author, title, stage, reason, score, URL. Client-side only; no changes to backend, fetching, scoring, publishing, or sleep. Existing 100-entry auto-clear and cycle reset remain unchanged.

@@ -1,0 +1,1 @@
+V64: Opportunity scan interval selectable 1 or 5 minutes. Manual Scan now also selects strongest fresh alert and creates chart-backed draft. Auto publishing remains controlled by global setting and Smart Sleep. Existing News/Chart scanner behavior unchanged.

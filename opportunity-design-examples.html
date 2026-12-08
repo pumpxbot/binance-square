@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade opportunity image concepts</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 28px;
+    color: #eaf1f5;
+    background: #0c1118;
+    font: 15px/1.45 Arial, sans-serif;
+  }
+  h1 { margin: 0 0 8px; font-size: 25px; }
+  .intro { margin: 0 0 24px; color: #9cabb7; }
+  .gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; max-width: 1500px; margin: auto; }
+  .concept { min-width: 0; }
+  .label { margin: 0 0 9px; color: #c4d2dc; font-size: 14px; font-weight: 700; }
+  .card {
+    aspect-ratio: 1;
+    position: relative;
+    overflow: hidden;
+    border-radius: 22px;
+    padding: 22px;
+  }
+  .tag { display: inline-flex; gap: 7px; align-items: center; padding: 7px 10px; border-radius: 99px; font-size: 10px; font-weight: 700; letter-spacing: .12em; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+  .ticker { margin-top: 21px; font-size: 39px; line-height: 1; letter-spacing: -.05em; font-weight: 800; }
+  .sub { margin-top: 7px; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; }
+  .price { font-size: 24px; font-weight: 700; letter-spacing: -.03em; }
+  .levels { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+  .level { min-width: 0; padding: 9px 8px; border-radius: 9px; }
+  .level small { display: block; margin-bottom: 5px; font-size: 9px; font-weight: 700; letter-spacing: .1em; }
+  .level b { display: block; white-space: nowrap; font-size: 11px; }
+  svg.chart { display: block; width: 100%; }
+  .foot { font-size: 9px; letter-spacing: .08em; }
+
+  /* A: uncluttered trading terminal card */
+  .clean { color: #17212b; background: #f3f6f7; }
+  .clean .tag { color: #087c50; background: #dff4e9; }
+  .clean .sub, .clean .muted { color: #697984; }
+  .clean .chart-wrap { margin: 18px -3px 8px; padding: 12px; border-radius: 13px; background: #fff; }
+  .clean .level { background: #e8edef; }
+  .clean .level:first-child { background: #fff0c8; }
+  .clean .level:last-child { background: #ffe4e2; }
+  .clean .foot { position: absolute; bottom: 17px; color: #71818b; }
+
+  /* B: high-energy market card with a bold data panel */
+  .dynamic { isolation: isolate; background: radial-gradient(ellipse at 86% 16%, #1a754c 0, transparent 39%), linear-gradient(145deg, #07151b, #0d2428 64%, #09151c); }
+  .dynamic:before { content: ""; position: absolute; z-index: 0; width: 260px; height: 260px; right: -120px; top: 150px; border: 1px solid #41ee9a55; transform: rotate(38deg); box-shadow: 0 0 0 22px #41ee9a0a, 0 0 0 44px #41ee9a08; }
+  .dynamic > * { position: relative; z-index: 1; }
+  .dynamic .tag { color: #72ffb6; background: #113d30; }
+  .dynamic .ticker { max-width: 65%; font-size: 46px; }
+  .dynamic .portrait-frame { position: absolute; z-index: 2; top: 16px; right: 16px; width: 82px; height: 100px; padding: 4px; overflow: hidden; border: 1px solid #60f5a888; border-radius: 15px; background: #08191c; }
+  .dynamic .portrait-frame img { display: block; width: 100%; height: 100%; border-radius: 10px; object-fit: cover; object-position: center 20%; }
+  .dynamic .sub, .dynamic .muted { color: #8fa9a9; }
+  .dynamic .chart-wrap { margin: 12px -4px 8px; padding: 10px; border: 1px solid #28534a; border-radius: 12px; background: #08191cdd; }
+  .dynamic .levels { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
+  .dynamic .level { background: #102b2c; }
+  .dynamic .level { padding: 8px 6px; }
+  .dynamic .level b { font-size: 10px; }
+  .dynamic .level:first-child { background: #3a3420; }
+  .dynamic .level:last-child { background: #3b2027; }
+  .dynamic .foot { position: absolute; bottom: 16px; color: #9bb9b4; }
+
+  /* C: editorial, with a compact brand portrait and strong typography */
+  .editorial { background: #171622; }
+  .editorial:after { content: ""; position: absolute; right: -54px; top: -38px; width: 190px; height: 190px; border: 1px solid #c8a86c66; border-radius: 50%; box-shadow: 0 0 0 20px #c8a86c0c, 0 0 0 40px #c8a86c08; }
+  .editorial .tag { color: #e6ca8e; background: #302a25; }
+  .editorial .ticker { margin-top: 18px; font: 700 40px/1 Georgia, serif; }
+  .editorial .sub, .editorial .muted { color: #aaa5a2; }
+  .editorial .chart-wrap { display: grid; grid-template-columns: 1fr 50px; align-items: center; gap: 7px; margin: 16px -3px 9px; padding: 9px; border: 1px solid #3e3940; border-radius: 12px; background: #201f2a; }
+  .editorial .portrait { width: 48px; height: 72px; border-radius: 25px 25px 8px 8px; object-fit: cover; object-position: center 27%; filter: saturate(.72); }
+  .editorial .level { background: #262530; }
+  .editorial .level:first-child { background: #393123; }
+  .editorial .level:last-child { background: #38262a; }
+  .editorial .foot { position: absolute; bottom: 16px; color: #c4bcb2; }
+
+  @media (max-width: 1050px) {
+    body { padding: 18px; }
+    .gallery { grid-template-columns: 1fr; max-width: 620px; }
+    .card { aspect-ratio: auto; min-height: 430px; }
+  }
+  @media (max-width: 420px) {
+    body { padding: 14px; }
+    .card { min-height: 420px; padding: 18px; }
+    .ticker { font-size: 35px; }
+    .levels { gap: 4px; }
+    .level { padding: 8px 5px; }
+    .level b { font-size: 10px; }
+    .foot { font-size: 8px; }
+  }
+</style>
+</head>
+<body>
+  <h1>Trade opportunity image — design concepts</h1>
+  <p class="intro">Illustrative preview only · Demo prices and chart · Not live market data or trading advice</p>
+  <main class="gallery">
+    <section class="concept">
+      <p class="label">A — Clean Trading Card</p>
+      <article class="card clean">
+        <span class="tag"><i class="dot"></i> NEW SETUP</span>
+        <div class="ticker">BTC/USDT</div>
+        <div class="sub">Spot · 1h · Long</div>
+        <div class="chart-wrap">
+          <svg class="chart" viewBox="0 0 400 145" role="img" aria-label="Illustrative rising candlestick chart">
+            <path d="M0 25H400M0 70H400M0 115H400" stroke="#e8edef"/>
+            <path d="M18 96 53 89 83 99 115 73 145 79 174 61 208 69 238 44 269 55 298 34 329 42 360 17 390 25" fill="none" stroke="#0d9b67" stroke-width="3"/>
+            <path d="M18 96 53 89 83 99 115 73 145 79 174 61 208 69 238 44 269 55 298 34 329 42 360 17 390 25V145H18Z" fill="#0d9b6712"/>
+            <circle cx="360" cy="17" r="4" fill="#0d9b67"/>
+          </svg>
+        </div>
+        <div class="levels">
+          <div class="level"><small>ENTRY</small><b>67,240</b></div>
+          <div class="level"><small>TP1</small><b>68,000</b></div>
+          <div class="level"><small>TP2</small><b>69,100</b></div>
+          <div class="level"><small>STOP</small><b>66,600</b></div>
+        </div>
+        <p class="foot">TARGETS ARE PROJECTIONS · VERIFY LIVE PRICE</p>
+      </article>
+    </section>
+
+    <section class="concept">
+      <p class="label">B — Dynamic Market</p>
+      <article class="card dynamic">
+        <span class="tag"><i class="dot"></i> MARKET SIGNAL · 1H</span>
+        <div class="ticker">BTC <span style="color:#67f5ac">↗</span></div>
+        <div class="sub">BTC/USDT <span style="padding:0 6px">·</span> LONG</div>
+        <div class="chart-wrap">
+          <svg class="chart" viewBox="0 0 400 145" role="img" aria-label="Illustrative rising candlestick chart">
+            <path d="M0 25H400M0 70H400M0 115H400" stroke="#284345"/>
+            <g stroke-width="2">
+              <g stroke="#60f5a8" fill="#60f5a8">
+                <path d="M24 111V90M52 105V82M80 99V76M108 87V64M136 83V58M164 75V52M192 70V45M220 61V38M248 57V34M276 48V27M304 43V21M332 37V16M360 31V11"/>
+                <rect x="20" y="98" width="8" height="9"/><rect x="48" y="90" width="8" height="10"/>
+                <rect x="76" y="86" width="8" height="8"/><rect x="104" y="71" width="8" height="12"/>
+                <rect x="132" y="68" width="8" height="9"/><rect x="160" y="61" width="8" height="10"/>
+                <rect x="188" y="55" width="8" height="8"/><rect x="216" y="46" width="8" height="11"/>
+                <rect x="244" y="43" width="8" height="9"/><rect x="272" y="35" width="8" height="10"/>
+                <rect x="300" y="29" width="8" height="9"/><rect x="328" y="24" width="8" height="8"/>
+                <rect x="356" y="18" width="8" height="9"/>
+              </g>
+              <g stroke="#ff737d" fill="#ff737d">
+                <path d="M38 104V86M94 93V71M150 80V57M206 66V43M262 54V31M318 42V20M374 33V14"/>
+                <rect x="34" y="91" width="8" height="8"/><rect x="90" y="78" width="8" height="9"/>
+                <rect x="146" y="64" width="8" height="10"/><rect x="202" y="52" width="8" height="8"/>
+                <rect x="258" y="40" width="8" height="9"/><rect x="314" y="30" width="8" height="7"/>
+                <rect x="370" y="20" width="8" height="8"/>
+              </g>
+            </g>
+            <path d="M0 120H400" stroke="#284345"/>
+            <path d="M0 53H400" stroke="#60f5a8" stroke-dasharray="4 5" opacity=".55"/>
+            <g opacity=".62">
+              <rect x="20" y="130" width="8" height="13" fill="#60f5a8"/><rect x="34" y="134" width="8" height="9" fill="#ff737d"/>
+              <rect x="48" y="128" width="8" height="15" fill="#60f5a8"/><rect x="62" y="125" width="8" height="18" fill="#60f5a8"/>
+              <rect x="76" y="135" width="8" height="8" fill="#ff737d"/><rect x="90" y="129" width="8" height="14" fill="#60f5a8"/>
+              <rect x="104" y="126" width="8" height="17" fill="#60f5a8"/><rect x="118" y="133" width="8" height="10" fill="#ff737d"/>
+              <rect x="132" y="127" width="8" height="16" fill="#60f5a8"/><rect x="146" y="132" width="8" height="11" fill="#ff737d"/>
+              <rect x="160" y="124" width="8" height="19" fill="#60f5a8"/><rect x="174" y="130" width="8" height="13" fill="#60f5a8"/>
+              <rect x="188" y="136" width="8" height="7" fill="#ff737d"/><rect x="202" y="128" width="8" height="15" fill="#60f5a8"/>
+              <rect x="216" y="131" width="8" height="12" fill="#ff737d"/><rect x="230" y="126" width="8" height="17" fill="#60f5a8"/>
+              <rect x="244" y="133" width="8" height="10" fill="#ff737d"/><rect x="258" y="127" width="8" height="16" fill="#60f5a8"/>
+              <rect x="272" y="129" width="8" height="14" fill="#60f5a8"/><rect x="286" y="134" width="8" height="9" fill="#ff737d"/>
+            </g>
+          </svg>
+        </div>
+        <div class="levels">
+          <div class="level"><small style="color:#f0d47a">ENTRY</small><b>67,240</b></div>
+          <div class="level"><small style="color:#69f2aa">TP1</small><b>68,000</b></div>
+          <div class="level"><small style="color:#69f2aa">TP2</small><b>69,100</b></div>
+          <div class="level"><small style="color:#69f2aa">TP3</small><b>70,000</b></div>
+          <div class="level"><small style="color:#ff8585">STOP</small><b>66,600</b></div>
+        </div>
+        <p class="foot">TARGETS ARE PROJECTIONS · VERIFY LIVE PRICE</p>
+      </article>
+    </section>
+
+    <section class="concept">
+      <p class="label">C — Editorial Premium</p>
+      <article class="card editorial">
+        <span class="tag">THE MARKET NOTE <span style="color:#6be0a4">/ 01</span></span>
+        <div class="ticker">Bitcoin, in focus.</div>
+        <div class="sub">BTC/USDT <span style="padding:0 6px">·</span> Long setup <span style="padding:0 6px">·</span> 1h</div>
+        <div class="chart-wrap">
+          <svg class="chart" viewBox="0 0 400 145" role="img" aria-label="Illustrative rising candlestick chart">
+            <path d="M0 25H400M0 70H400M0 115H400" stroke="#46414a"/>
+            <path d="M18 102 53 92 83 100 115 72 145 84 174 62 208 70 238 44 269 54 298 32 329 41 360 17 390 25" fill="none" stroke="#84d9a5" stroke-width="3"/>
+            <path d="M18 102 53 92 83 100 115 72 145 84 174 62 208 70 238 44 269 54 298 32 329 41 360 17 390 25V145H18Z" fill="#84d9a510"/>
+          </svg>
+        </div>
+        <div class="levels">
+          <div class="level"><small style="color:#e6ca8e">ENTRY</small><b>67,240</b></div>
+          <div class="level"><small style="color:#84d9a5">TP1</small><b>68,000</b></div>
+          <div class="level"><small style="color:#84d9a5">TP2</small><b>69,100</b></div>
+          <div class="level"><small style="color:#f28483">STOP</small><b>66,600</b></div>
+        </div>
+        <p class="foot">A SETUP TO WATCH · TARGETS ARE PROJECTIONS</p>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

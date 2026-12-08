@@ -1,0 +1,1 @@
+V30: Refined Overview chart-mode banner and mode-specific KPI labels. TradingView screenshot capture prioritizes the visible large chart image or chart container, never the full page. Screenshot capture remains best-effort and requires live testing on Railway. Respect creators rights for re-use.

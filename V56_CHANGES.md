@@ -1,0 +1,1 @@
+V56: Accept Gold/XAUUSD chart analysis alongside existing crypto assets. Fetch TradingView commodities ideas as an additional source when Crypto Ideas mode is active; only explicit Gold/XAU titles pass. Other commodities remain excluded. No other settings changed.

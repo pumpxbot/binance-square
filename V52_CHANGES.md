@@ -1,0 +1,1 @@
+V52: Verified small embedded TradingView play badge detection with real screenshot regression test. Chart-only voice instructions made more conversational and less templated. Other workflows unchanged.\n

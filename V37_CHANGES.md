@@ -1,0 +1,1 @@
+V37: TradingView chart screenshot cleanup only. Hide DOM play/replay overlays before capture; detect and remove the embedded blue play button from the captured PNG when present. No other settings or workflow changes.

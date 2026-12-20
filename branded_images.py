@@ -53,12 +53,9 @@ def branded_chart(alert,output,milestone=None,observed=None,style=1):
             if ticker.endswith(quote) and len(ticker)>len(quote):
                 ticker=ticker[:-len(quote)]
                 break
-    title_size=76 if len(ticker)<=7 else 58
-    txt(d,(72,64),ticker,title_size,'#ffffff',True)
-    txt(d,(76,158),symbol+'  ·  '+str(alert['side']).upper()+'  ·  1H',25,'#b7c8ce',True)
-    d.rounded_rectangle((910,76,1128,132),radius=18,fill=(10,34,34,220),
-                        outline=(*accent,230),width=2)
-    txt(d,(946,91),'REAL 1H CANDLES',17,'#e4fff5',True)
+    title_size=84 if len(ticker)<=7 else 64
+    txt(d,(72,54),ticker,title_size,'#ffffff',True)
+    txt(d,(76,158),symbol+'  ·  '+str(alert['side']).upper()+'  ·  1H',27,'#d0dce2',True)
 
     if style==4:
         panel=(70,265,300,950)
@@ -121,7 +118,7 @@ def branded_chart(alert,output,milestone=None,observed=None,style=1):
         line(d,(left,y,right,y),(77,105,117,105),1)
         price=high-(high-low)*i/(grid_count-1)
         label=fmt(price)
-        txt(d,(left+7,y-23),label,14,'#9bb0b7')
+        txt(d,(left+7,y-23),label,17,'#b7c8ce')
 
     step=(right-left)/len(bars);body=max(5,int(step*.56))
     for i,bar in enumerate(bars):
@@ -132,7 +129,7 @@ def branded_chart(alert,output,milestone=None,observed=None,style=1):
         y_open,y_close=sorted((y_for(opening),y_for(close)))
         d.rectangle((x-body/2,y_open,x+body/2,max(y_open+3,y_close)),fill=colour)
 
-    min_gap=36
+    min_gap=52
     placed=[]
     ordered=sorted(((y_for(value),name,value,colour) for name,value,colour in levels),
                    key=lambda item:item[0])
@@ -146,12 +143,15 @@ def branded_chart(alert,output,milestone=None,observed=None,style=1):
         placed=[(label_y-overflow,actual_y,name,value,colour)
                 for label_y,actual_y,name,value,colour in placed]
     for label_y,actual_y,name,value,colour in placed:
-        line(d,(left,actual_y,right,actual_y),colour,4 if name in ('ENTRY','STOP') else 3)
+        line(d,(left,actual_y,right,actual_y),colour,5 if name in ('ENTRY','STOP') else 4)
         line(d,(right,actual_y,tag_left,label_y),colour,2)
         text=f'{name}  {fmt(value)}'
-        d.rounded_rectangle((tag_left,label_y-17,tag_right,label_y+17),radius=7,
-                            fill=(5,15,22,242),outline=(*ImageColor.getrgb(colour),235),width=2)
-        txt(d,(tag_left+10,label_y-12),text,17,colour,True)
+        d.rounded_rectangle((tag_left,label_y-25,tag_right,label_y+25),radius=9,
+                            fill=(5,15,22,248),outline=(*ImageColor.getrgb(colour),245),width=3)
+        size=24
+        while d.textbbox((0,0),text,font=f(size,True))[2]>tag_right-tag_left-24 and size>18:
+            size-=1
+        txt(d,(tag_left+12,label_y-size//2-2),text,size,colour,True)
 
     if style==5:
         volume_top,volume_bottom=815,930

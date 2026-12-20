@@ -21,6 +21,8 @@ There is **no verified Binance Square publishing API integration** in this build
 ## Settings
 Edit sources, RSS feeds, followed X accounts, scoring threshold and auto-generate options in Settings. `config.json` stores settings; `data/news.db` stores events/drafts. Old `post_metrics` tables from previous versions may remain in an existing database but are unused.
 
+Opportunity Scanner chart images use real 1H candles and clearly labeled Entry, TP1–TP3, and Stop Loss levels. In Settings, choose one of five chart designs or **Random** to select a design for each newly generated alert or TP/SL update image.
+
 ## Troubleshooting
 - 404 model: check `.env` model and use **Check Gemini API**.
 - 429: quota/rate limits; wait or use a model with available quota.

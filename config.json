@@ -145,5 +145,6 @@
   "tradingview_accounts": [],
   "tradingview_poll_seconds": 90,
   "tradingview_source_mode": "crypto",
-  "opportunity_scan_interval_minutes": 5
+  "opportunity_scan_interval_minutes": 5,
+  "opportunity_chart_style": 1
 }

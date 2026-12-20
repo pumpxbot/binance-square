@@ -2,8 +2,8 @@
 All price levels are projections until actually observed by paper tracker.
 """
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFilter
-import hashlib
+from PIL import Image, ImageColor, ImageDraw
+import random
 import opportunity_image as charts
 
 W=H=1200
@@ -13,43 +13,37 @@ def txt(d,xy,s,size,color='#ffffff',bold=False):d.text(xy,str(s),font=f(size,bol
 def fmt(x):return charts.fmt(float(x))
 def line(d,coords,color,width=2):d.line(coords,fill=color,width=width)
 
-def branded_chart(alert,output,milestone=None,observed=None):
+def branded_chart(alert,output,milestone=None,observed=None,style=1):
     output=Path(output);output.parent.mkdir(parents=True,exist_ok=True)
+    if style=='random':
+        style=random.SystemRandom().randint(1,5)
+    else:
+        if isinstance(style,bool):
+            raise ValueError('Chart style must be between 1 and 5, or random')
+        try:
+            style=int(style)
+        except (TypeError,ValueError) as exc:
+            raise ValueError('Chart style must be between 1 and 5, or random') from exc
+        if style not in range(1,6):
+            raise ValueError('Chart style must be between 1 and 5, or random')
     # Never generate synthetic candles: failures prevent misleading charts.
     provider,bars=charts.candles_for(alert['symbol'])
-    bars=bars[-36:]
-    side=str(alert['side']).upper();short=side=='SHORT';good='#ff655f' if short else '#3cff8e'
-    latest=bars[-1]
-    signature='|'.join(map(str,(alert.get('id',alert['symbol']),milestone or 'setup',observed or '',
-                                provider,int(latest[0]),latest[4],latest[5])))
-    digest=int(hashlib.sha256(signature.encode()).hexdigest()[:8],16)
+    bars=bars[-48:]
+    short=str(alert['side']).upper()=='SHORT'
     themes=[
         ((5,15,21),(10,32,36),(30,214,138)),
-        ((7,14,26),(15,29,48),(70,166,255)),
-        ((13,10,23),(34,19,41),(192,112,255)),
-        ((5,17,23),(13,38,38),(48,218,191)),
+        ((12,18,29),(25,33,48),(76,166,255)),
+        ((7,20,20),(16,39,35),(54,211,150)),
+        ((16,16,29),(31,28,48),(181,119,255)),
+        ((11,19,25),(25,34,42),(79,205,185)),
     ]
-    variant=digest%50
-    top,bottom,accent=themes[digest%len(themes)]
+    top_colour,bottom_colour,accent=themes[style-1]
     bg=Image.new('RGB',(W,H))
-    d=ImageDraw.Draw(bg)
+    background=ImageDraw.Draw(bg)
     for y in range(H):
         t=y/(H-1)
-        color=tuple(round(top[i]*(1-t)+bottom[i]*t) for i in range(3))
-        d.line((0,y,W,y),fill=color)
-    glow=Image.new('RGBA',(W,H));g=ImageDraw.Draw(glow)
-    glow_boxes=[
-        ((-280,-240,730,750),(760,610,1540,1390)),
-        ((620,-380,1500,510),(-300,700,460,1450)),
-        ((-400,360,520,1310),(720,-360,1550,480)),
-        ((-250,-320,570,480),(610,650,1490,1470)),
-    ]
-    first,second=glow_boxes[(digest>>3)%len(glow_boxes)]
-    g.ellipse(first,fill=(*accent,42))
-    g.ellipse(second,fill=(*accent,25))
-    glow=glow.filter(ImageFilter.GaussianBlur(125))
-    bg=Image.alpha_composite(bg.convert('RGBA'),glow)
-
+        colour=tuple(round(top_colour[i]*(1-t)+bottom_colour[i]*t) for i in range(3))
+        background.line((0,y,W,y),fill=colour)
     d=ImageDraw.Draw(bg,'RGBA')
 
     symbol=str(alert['symbol']).upper()
@@ -59,102 +53,131 @@ def branded_chart(alert,output,milestone=None,observed=None):
             if ticker.endswith(quote) and len(ticker)>len(quote):
                 ticker=ticker[:-len(quote)]
                 break
-    ticker_font=110 if len(ticker)<=6 else 82
-    tag='MARKET SIGNAL  ·  1H' if not milestone else 'TRADE UPDATE  ·  '+str(milestone).upper()+' REACHED'
-    tag_fill=(120,12,20,225) if short else (18,78,47,225)
-    tag_edge=(255,85,85,255) if short else (*accent,255)
-    tag_font=f(25,True);tag_width=d.textbbox((0,0),tag,font=tag_font)[2]
-    d.rounded_rectangle((72,58,126+tag_width+26,126),radius=24,fill=tag_fill,outline=tag_edge,width=2)
-    d.ellipse((96,87,108,99),fill=(255,115,115,255) if short else (*accent,255))
-    d.text((126,76),tag,font=tag_font,fill='#ffffff')
-    txt(d,(76,190),ticker,ticker_font,'#ffffff',True)
-    ticker_width=d.textbbox((0,0),ticker,font=f(ticker_font,True))[2]
-    arrow_x=84+ticker_width+16
-    arrow_color=good
-    if short:
-        line(d,(arrow_x,209,arrow_x+42,251),arrow_color,8)
-        line(d,(arrow_x+17,251,arrow_x+42,251),arrow_color,8)
-        line(d,(arrow_x+42,226,arrow_x+42,251),arrow_color,8)
-    else:
-        line(d,(arrow_x,251,arrow_x+42,209),arrow_color,8)
-        line(d,(arrow_x+17,209,arrow_x+42,209),arrow_color,8)
-        line(d,(arrow_x+42,209,arrow_x+42,234),arrow_color,8)
-    txt(d,(80,315),symbol+'  ·  '+side,27,'#a8bec1')
+    title_size=76 if len(ticker)<=7 else 58
+    txt(d,(72,64),ticker,title_size,'#ffffff',True)
+    txt(d,(76,158),symbol+'  ·  '+str(alert['side']).upper()+'  ·  1H',25,'#b7c8ce',True)
+    d.rounded_rectangle((910,76,1128,132),radius=18,fill=(10,34,34,220),
+                        outline=(*accent,230),width=2)
+    txt(d,(946,91),'REAL 1H CANDLES',17,'#e4fff5',True)
 
-    box=(70,380,1130,815)
-    d.rounded_rectangle(box,radius=26,fill=(5,19,26,246),outline=(*accent,220),width=2)
-    txt(d,(98,403),'HISTORICAL PRICE  ·  REAL 1H CANDLES  ·  '+provider,17,'#91a9ad',True)
-    left,right,top,bottom=108,1010,455,680
-    lo=min(bar[3] for bar in bars);hi=max(bar[2] for bar in bars)
-    margin=max((hi-lo)*.08,hi*.001);lo-=margin;hi+=margin
-    y_for=lambda price: bottom-(price-lo)/(hi-lo)*(bottom-top)
-    last_close=float(bars[-1][4]);last_y=y_for(last_close)
-    for i in range(3):
-        y=top+(bottom-top)*i/2
-        line(d,(left,y,right,y),(61,91,102,100),1)
-        if abs(y-last_y)>20:
-            txt(d,(1024,y-11),fmt(hi-(hi-lo)*i/2),14,'#91a9ad')
-    step=(right-left)/len(bars);body=max(4,int(step*.42))
-    volume_top,volume_bottom=726,756
-    max_volume=max(float(bar[5]) for bar in bars) or 1
-    for i,bar in enumerate(bars):
-        _,opening,high,low,close,volume=bar
-        x=left+(i+.5)*step;colour='#4bd3a5' if close>=opening else '#e17883'
-        line(d,(x,y_for(high),x,y_for(low)),colour,1)
-        y_open,y_close=sorted((y_for(opening),y_for(close)))
-        d.rectangle((x-body/2,y_open,x+body/2,max(y_open+2,y_close)),fill=colour)
-        volume_height=max(2,round(float(volume)/max_volume*(volume_bottom-volume_top)))
-        volume_colour=(75,211,165,105) if close>=opening else (225,120,131,105)
-        d.rectangle((x-body/2,volume_bottom-volume_height,x+body/2,volume_bottom),
-                    fill=volume_colour)
-    separator_y=698
-    line(d,(left,separator_y,right,separator_y),(61,91,102,75),1)
-    txt(d,(left,703),'VOLUME',12,'#789296')
-    txt(d,(left,772),'OLDER',12,'#789296')
-    txt(d,(right-120,772),'LATEST CLOSED',12,'#789296')
-    dash_x=left
-    while dash_x<right:
-        line(d,(dash_x,last_y,min(dash_x+8,right),last_y),(*accent,150),1)
-        dash_x+=14
-    close_label=fmt(last_close);close_font=f(13,True)
-    close_width=d.textbbox((0,0),close_label,font=close_font)[2]
-    d.rounded_rectangle((1017,last_y-13,1122,last_y+13),radius=6,
-                        fill=(7,21,28,255),outline=(*accent,180),width=1)
-    d.text((1120-close_width,last_y-10),close_label,font=close_font,fill=(*accent,255))
+    if style==4:
+        panel=(70,265,300,950)
+        d.rounded_rectangle(panel,radius=22,fill=(5,15,24,205),outline=(*accent,150),width=2)
+        sidebar=[
+            ('PAIR',symbol),
+            ('TIMEFRAME','1 HOUR'),
+            ('DIRECTION','SHORT' if short else 'LONG'),
+            ('DATA',provider.upper()),
+        ]
+        for i,(label,value) in enumerate(sidebar):
+            y=300+i*142
+            txt(d,(92,y),label,16,'#8fa6b0',True)
+            txt(d,(92,y+37),value,21,'#ffffff',True)
+        left,right,chart_top,chart_bottom=330,885,310,885
+        tag_left,tag_right=900,1168
+    else:
+        left,right,chart_top,chart_bottom=92,920,310,870
+        tag_left,tag_right=936,1168
 
     levels=[
-        ('ENTRY',float(alert['entry']),'#f7e4a0',(57,49,32,220)),
-        ('TP1',float(alert['tp1']),good,(15,55,43,225)),
-        ('TP2',float(alert['tp2']),good,(15,55,43,225)),
-        ('TP3',float(alert['tp3']),good,(15,55,43,225)),
-        ('STOP',float(alert['stop_loss']),'#ff7474',(65,32,37,225)),
+        ('ENTRY',float(alert['entry']),'#f2cd63'),
+        ('TP1',float(alert['tp1']),'#42e29b'),
+        ('TP2',float(alert['tp2']),'#42e29b'),
+        ('TP3',float(alert['tp3']),'#42e29b'),
+        ('STOP',float(alert['stop_loss']),'#ff6975'),
     ]
-    row_left,row_right,gap,row_top=70,1130,12,838
-    cell_width=(row_right-row_left-gap*(len(levels)-1))/len(levels)
-    for i,(name,value,colour,fill) in enumerate(levels):
-        x=row_left+i*(cell_width+gap)
-        d.rounded_rectangle((x,row_top,x+cell_width,row_top+116),radius=16,fill=fill,
-                            outline=(*accent,90),width=1)
-        txt(d,(x+14,row_top+16),name,15,colour,True)
-        value_text=fmt(value)
-        value_size=21 if len(value_text)<10 else 17
-        txt(d,(x+14,row_top+49),value_text,value_size,'#ffffff',True)
+    if style==1:
+        d.rounded_rectangle((70,270,1130,970),radius=25,fill=(5,17,25,220),
+                            outline=(*accent,220),width=2)
+        chart_top+=22;chart_bottom-=20
+    elif style==2:
+        line(d,(70,272,1130,272),(*accent,160),2)
+        line(d,(70,970,1130,970),(*accent,160),2)
+    elif style==3:
+        line(d,(70,272,1130,272),(*accent,160),2)
+        line(d,(70,970,1130,970),(*accent,160),2)
+    elif style==5:
+        chart_bottom=758
+        line(d,(70,792,1130,792),(*accent,150),2)
+
+    lows=[float(bar[3]) for bar in bars]+[value for _,value,_ in levels]
+    highs=[float(bar[2]) for bar in bars]+[value for _,value,_ in levels]
+    low,high=min(lows),max(highs)
+    margin=max((high-low)*.08,high*.001)
+    low-=margin;high+=margin
+    y_for=lambda price: chart_bottom-(price-low)/(high-low)*(chart_bottom-chart_top)
+
+    if style==3:
+        entry_y=y_for(float(alert['entry']))
+        target_y=y_for(float(alert['tp3']))
+        stop_y=y_for(float(alert['stop_loss']))
+        d.rectangle((left,min(entry_y,target_y),right,max(entry_y,target_y)),
+                    fill=(35,190,126,35))
+        d.rectangle((left,min(entry_y,stop_y),right,max(entry_y,stop_y)),
+                    fill=(235,84,93,30))
+    grid_count=6 if style in (2,5) else 5
+    for i in range(grid_count):
+        y=chart_top+(chart_bottom-chart_top)*i/(grid_count-1)
+        line(d,(left,y,right,y),(77,105,117,105),1)
+        price=high-(high-low)*i/(grid_count-1)
+        label=fmt(price)
+        txt(d,(left+7,y-23),label,14,'#9bb0b7')
+
+    step=(right-left)/len(bars);body=max(5,int(step*.56))
+    for i,bar in enumerate(bars):
+        _,opening,candle_high,candle_low,close,volume=bar
+        x=left+(i+.5)*step
+        colour='#35d6a0' if close>=opening else '#ed6875'
+        line(d,(x,y_for(candle_high),x,y_for(candle_low)),colour,2)
+        y_open,y_close=sorted((y_for(opening),y_for(close)))
+        d.rectangle((x-body/2,y_open,x+body/2,max(y_open+3,y_close)),fill=colour)
+
+    min_gap=36
+    placed=[]
+    ordered=sorted(((y_for(value),name,value,colour) for name,value,colour in levels),
+                   key=lambda item:item[0])
+    for actual_y,name,value,colour in ordered:
+        label_y=max(chart_top+15,min(actual_y,chart_bottom-15))
+        if placed:
+            label_y=max(label_y,placed[-1][0]+min_gap)
+        placed.append((label_y,actual_y,name,value,colour))
+    overflow=placed[-1][0]-(chart_bottom-15)
+    if overflow>0:
+        placed=[(label_y-overflow,actual_y,name,value,colour)
+                for label_y,actual_y,name,value,colour in placed]
+    for label_y,actual_y,name,value,colour in placed:
+        line(d,(left,actual_y,right,actual_y),colour,4 if name in ('ENTRY','STOP') else 3)
+        line(d,(right,actual_y,tag_left,label_y),colour,2)
+        text=f'{name}  {fmt(value)}'
+        d.rounded_rectangle((tag_left,label_y-17,tag_right,label_y+17),radius=7,
+                            fill=(5,15,22,242),outline=(*ImageColor.getrgb(colour),235),width=2)
+        txt(d,(tag_left+10,label_y-12),text,17,colour,True)
+
+    if style==5:
+        volume_top,volume_bottom=815,930
+        max_volume=max(float(bar[5]) for bar in bars) or 1
+        for i,bar in enumerate(bars):
+            opening,close,volume=float(bar[1]),float(bar[4]),float(bar[5])
+            x=left+(i+.5)*step
+            height=max(3,round(volume/max_volume*(volume_bottom-volume_top)))
+            colour=(53,214,160,185) if close>=opening else (237,104,117,185)
+            d.rectangle((x-body/2,volume_bottom-height,x+body/2,volume_bottom),fill=colour)
+        txt(d,(left,936),'VOLUME',14,'#91a9ad',True)
+    else:
+        txt(d,(left,chart_bottom+24),'OLDER',14,'#91a9ad')
+        txt(d,(right-140,chart_bottom+24),'LATEST CLOSED',14,'#91a9ad')
 
     if milestone:
         title='STOP LOSS REACHED' if milestone=='SL' else str(milestone).upper()+' REACHED'
         title_colour='#ff7474' if milestone=='SL' else '#53ff9b'
-        txt(d,(76,994),title,27,title_colour,True)
+        txt(d,(76,1010),title,25,title_colour,True)
         if observed is not None:
-            entry=float(alert['entry'])
-            move=(float(observed)/entry-1)*100*(-1 if short else 1)
-            txt(d,(76,1041),'Observed: '+fmt(observed)+'  ·  Move: '+f'{move:+.2f}%',
-                21,'#ffffff',True)
-        txt(d,(76,1092),'PAPER TRADE  ·  SIMULATED  ·  NOT REALIZED PROFIT',
+            txt(d,(76,1052),'Observed price: '+fmt(float(observed)),20,'#ffffff',True)
+        txt(d,(76,1102),'PAPER TRADE  ·  SIMULATED  ·  NOT REALIZED PROFIT',
             16,'#ffdb92',True)
     else:
-        txt(d,(76,1100),'TARGETS ARE PROJECTIONS  ·  NOT CONFIRMED PRICE LEVELS',
-            18,'#d5f5e5',True)
-        txt(d,(76,1144),'Historical closed candles  ·  Verify live price before trading',
-            17,'#a8bec1')
-    bg.convert('RGB').save(output,'PNG',optimize=True)
-    return variant,provider
+        txt(d,(76,1065),'Historical closed 1H candles  ·  TP levels are projections, not confirmed prices',
+            17,'#c7ddd9')
+        txt(d,(76,1110),'Verify live price before trading.',16,'#91a9ad')
+    bg.save(output,'PNG',optimize=True)
+    return style,provider

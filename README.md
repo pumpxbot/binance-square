@@ -4,7 +4,7 @@ A focused workflow for crypto opportunities: scan the market, create a 1H chart 
 
 ## Run locally
 1. Install Python 3.11+ and Node.js 18+.
-2. Copy `.env.example` to `.env`; set a dashboard password. Add a Writing AI key in **Simple settings** (Gemini by default) to generate original posts. Add a Binance Square OpenAPI key to publish.
+2. Copy `.env.example` to `.env`; set a dashboard password. Add a Writing AI key in **Simple settings** (Gemini with `gemini-3.5-flash-lite` by default) to generate original posts. Add a Binance Square OpenAPI key to publish.
 3. Run `start_windows.bat` and open `http://127.0.0.1:5055`.
 4. Open **Simple settings** to choose the writing AI provider, chart design (or Random), scan frequency, post sleep range, and whether to auto-publish. Settings save automatically; API keys are saved separately using their save buttons.
 5. Press **Scan now** to prepare a post, or **Start scanner** to keep scanning automatically. Press **Stop scanner** whenever you want to stop the script.

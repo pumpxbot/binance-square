@@ -6,8 +6,8 @@ A focused workflow for crypto opportunities: scan the market, create a 1H chart 
 1. Install Python 3.11+ and Node.js 18+.
 2. Copy `.env.example` to `.env`; set a dashboard password. Add a Writing AI key in **Simple settings** (Gemini by default) to generate original posts. Add a Binance Square OpenAPI key to publish.
 3. Run `start_windows.bat` and open `http://127.0.0.1:5055`.
-4. Open **Simple settings** to choose the writing AI provider, chart design (or Random), scan frequency, post sleep range, and whether to auto-publish.
-5. Press **Scan now** to prepare a post, or **Start scanner** to keep scanning automatically.
+4. Open **Simple settings** to choose the writing AI provider, chart design (or Random), scan frequency, post sleep range, and whether to auto-publish. Settings save automatically; API keys are saved separately using their save buttons.
+5. Press **Scan now** to prepare a post, or **Start scanner** to keep scanning automatically. Press **Stop scanner** whenever you want to stop the script.
 6. With auto-publish OFF, review the chart and post, then publish manually from the dashboard. With it ON, Start scanner must be running.
 
 AI writing is required to prepare opportunity drafts; AI scoring is not used. Use **Custom** for an HTTPS OpenAI-compatible Chat Completions provider, and enter its base URL, model, and API key. Provider keys are stored separately and never returned to the dashboard. The post sleep is randomly selected between the configured minimum and maximum after a successful post; after it ends, old opportunities and unpublished drafts are cleared while published history remains. Use **Install Square scripts** in settings before the first publish. Publishing requires the Binance Square OpenAPI key; an exchange trading key is not a substitute.

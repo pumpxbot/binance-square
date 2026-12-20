@@ -2336,6 +2336,8 @@ def ai_check():
     except Exception as exc:
         if isinstance(exc,requests.HTTPError) and exc.response is not None:
             status=exc.response.status_code
+            if status==401:
+                return jsonify({'ok':False,'message':'Authentication failed (401). Check that the selected provider matches this key, then save a fresh API key. If the key was shared publicly, revoke it first.'}),400
             detail=safe_provider_error(exc.response)
             return jsonify({'ok':False,'message':f'AI provider HTTP {status} — {detail}'}),400
         if isinstance(exc,RuntimeError):

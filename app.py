@@ -463,7 +463,7 @@ AI_DEFAULTS={
  'custom': ('','')
 }
 AI_KEY_NAMES={'gemini':'GEMINI_API_KEY','openai':'OPENAI_API_KEY','anthropic':'ANTHROPIC_API_KEY','deepseek':'DEEPSEEK_API_KEY','grok':'XAI_API_KEY','openrouter':'OPENROUTER_API_KEY','custom':'CUSTOM_AI_API_KEY'}
-WRITING_PROVIDERS=tuple(name for name in AI_DEFAULTS if name!='custom')
+WRITING_PROVIDERS=tuple(AI_DEFAULTS)
 
 # V17: credentials entered in Settings are kept in a separate local file,
 # never returned by GET /api/settings or written into config.json.
@@ -997,6 +997,43 @@ def sleep_remaining_seconds():
     if pacing['status']!='sleeping': return 0
     try: return max(0,int((datetime.fromisoformat(pacing['next_eligible_at'])-datetime.now(timezone.utc)).total_seconds()))
     except (ValueError,TypeError): return 0
+
+def cleanup_after_post_sleep():
+    pacing=square_pacing()
+    deadline=pacing.get('next_eligible_at','')
+    if pacing['status']=='sleeping' or not deadline: return False
+    with sqlite3.connect(DB) as db:
+        previous=db.execute("SELECT value FROM runtime_meta WHERE key='post_sleep_cleanup_deadline'").fetchone()
+    if previous and previous[0]==deadline: return False
+    with opportunity_process_lock:
+        with lock,sqlite3.connect(DB) as db:
+            db.execute('BEGIN IMMEDIATE')
+            previous=db.execute("SELECT value FROM runtime_meta WHERE key='post_sleep_cleanup_deadline'").fetchone()
+            if previous and previous[0]==deadline:
+                db.commit()
+                return False
+            event_ids=[row[0] for row in db.execute("SELECT id FROM events WHERE source='opportunity'").fetchall()]
+            for event_id in event_ids:
+                draft_ids=[row[0] for row in db.execute('SELECT id FROM drafts WHERE event_id=?',(event_id,)).fetchall()]
+                unsafe=any(
+                    db.execute('SELECT 1 FROM square_publish_attempt WHERE draft_id=?',(draft_id,)).fetchone()
+                    or db.execute('SELECT 1 FROM published_posts WHERE draft_id=?',(draft_id,)).fetchone()
+                    for draft_id in draft_ids
+                )
+                if unsafe: continue
+                db.execute('DELETE FROM draft_retry WHERE event_id=?',(event_id,))
+                db.execute('DELETE FROM drafts WHERE event_id=?',(event_id,))
+                db.execute('DELETE FROM events WHERE id=?',(event_id,))
+            max_id=db.execute('SELECT COALESCE(MAX(id),0) FROM opportunity_alerts').fetchone()[0]
+            db.execute("INSERT OR REPLACE INTO runtime_meta(key,value) VALUES('opportunity_reset_max_id',?)",(str(max_id),))
+            db.execute("INSERT OR REPLACE INTO runtime_meta(key,value) VALUES('post_sleep_cleanup_deadline',?)",(deadline,))
+            db.execute("UPDATE opportunity_alerts SET status='RESET' WHERE status IN ('WATCH','SELECTED','DRAFT','NEEDS_REVIEW')")
+            db.execute('DELETE FROM opportunity_activity')
+            db.execute('INSERT INTO opportunity_activity(created,kind,symbol,detail) VALUES(?,?,?,?)',
+                       (now(),'SLEEP_CLEANUP','','Old opportunities and unpublished drafts cleared after post sleep; published history preserved'))
+            db.commit()
+    opp_status.update(selected='',publish_state='post sleep complete; dashboard cleared; waiting for fresh scan')
+    return True
 
 def archive_and_clear_cycle(draft_id,deadline):
     """Archive only the confirmed post and retain other opportunity drafts."""
@@ -2015,6 +2052,7 @@ def opportunity_worker():
     # One complete scan per cycle. After a successful post, wait out Smart
     # Sleep and begin a FRESH scan; never drain previous alerts.
     while not stop.is_set():
+        cleanup_after_post_sleep()
         if is_sleeping():
             opp_status['publish_state']='Smart Sleep; next fresh scan after cooldown'
             if stop.wait(min(10,max(1,sleep_remaining_seconds()))):break
@@ -2064,6 +2102,7 @@ def reset_opportunity_cycle():
 def home(): return render_template_string(PAGE)
 @app.get('/api/status')
 def status():
+    cleanup_after_post_sleep()
     key_ok,node_ok,scripts_ok=square_ready()
     return jsonify({
         'running':state['running'],'error':state.get('last_error',''),
@@ -2074,11 +2113,13 @@ def status():
 
 @app.get('/api/opportunities')
 def opportunities():
+    cleanup_after_post_sleep()
     items=rows('SELECT * FROM opportunity_alerts WHERE id>? ORDER BY id DESC LIMIT 100',(opportunity_reset_max_id(),))
     return jsonify({'status':opp_status,'items':items})
 
 @app.post('/api/opportunities/scan')
 def opportunity_scan_manual():
+    cleanup_after_post_sleep()
     with opportunity_lifecycle_lock:
         if opp_scan_lock.locked(): return jsonify({'message':'Scan already running','status':opp_status})
         # Do not start a second scanner while the bot worker is already scanning.
@@ -2145,7 +2186,9 @@ def opportunity_toggle_auto_publish(opportunity_id):
 @app.get('/api/published')
 def published(): return jsonify(rows('SELECT * FROM published_posts ORDER BY id DESC LIMIT 200'))
 @app.get('/api/drafts')
-def drafts(): return jsonify(rows("SELECT d.*,e.title,e.url,e.source FROM drafts d JOIN events e ON e.id=d.event_id WHERE e.source='opportunity' ORDER BY d.id DESC LIMIT 100"))
+def drafts():
+    cleanup_after_post_sleep()
+    return jsonify(rows("SELECT d.*,e.title,e.url,e.source FROM drafts d JOIN events e ON e.id=d.event_id WHERE e.source='opportunity' ORDER BY d.id DESC LIMIT 100"))
 def gemini_check():
     """Check the configured model via Google's authenticated models endpoint; never expose the key."""
     key=get_secret('GEMINI_API_KEY')
@@ -2224,6 +2267,8 @@ def settings():
     if provider not in WRITING_PROVIDERS: provider='gemini'
     return jsonify({
         'square_auto_publish':bool(c.get('square_auto_publish',False)),
+        'square_sleep_min_minutes':int(c.get('square_sleep_min_minutes',3)),
+        'square_sleep_max_minutes':int(c.get('square_sleep_max_minutes',8)),
         'opportunity_scan_interval_minutes':int(c.get('opportunity_scan_interval_minutes',5)),
         'opportunity_chart_style':c.get('opportunity_chart_style',1),
         'writing_provider':provider,
@@ -2231,6 +2276,8 @@ def settings():
             'key_configured':bool(get_secret(AI_KEY_NAMES[provider])),
             'provider':provider,
             'keys_configured':{name:bool(get_secret(AI_KEY_NAMES[name])) for name in WRITING_PROVIDERS},
+            'custom_base_url':c.get('rewrite_base_url','') if provider=='custom' else '',
+            'custom_model':c.get('rewrite_model','') if provider=='custom' else '',
         },
         'square_api':{
             'key_configured':bool(get_secret('BINANCE_SQUARE_OPENAPI_KEY')),
@@ -2267,14 +2314,43 @@ def save_settings():
         return jsonify({'message':'Choose a supported writing AI provider'}),400
     updated={
         'square_auto_publish':incoming.get('square_auto_publish',old.get('square_auto_publish',False)),
-        'square_sleep_min_minutes':max(0,int(old.get('square_sleep_min_minutes',3))),
-        'square_sleep_max_minutes':max(0,int(old.get('square_sleep_max_minutes',8))),
+        'square_sleep_min_minutes':incoming.get('square_sleep_min_minutes',old.get('square_sleep_min_minutes',3)),
+        'square_sleep_max_minutes':incoming.get('square_sleep_max_minutes',old.get('square_sleep_max_minutes',8)),
         'opportunity_scan_interval_minutes':incoming.get('opportunity_scan_interval_minutes',old.get('opportunity_scan_interval_minutes',5)),
         'opportunity_chart_style':incoming.get('opportunity_chart_style',old.get('opportunity_chart_style',1)),
         'rewrite_provider':provider,
     }
+    if provider=='custom':
+        base_url=str(incoming.get('rewrite_base_url','')).strip().rstrip('/')
+        model=str(incoming.get('rewrite_model','')).strip()
+        try:
+            parsed=urlparse(base_url)
+            port=parsed.port
+            valid_base=(parsed.scheme=='https' and bool(parsed.hostname) and not parsed.username
+                        and not parsed.password and not parsed.query and not parsed.fragment
+                        and (port is None or 1<=port<=65535)
+                        and not any(char.isspace() for char in base_url))
+        except ValueError:
+            valid_base=False
+        if not model:
+            return jsonify({'message':'Enter the custom AI model name'}),400
+        if not valid_base:
+            return jsonify({'message':'Custom AI Base URL must be a valid HTTPS URL without credentials or query parameters'}),400
+        updated['rewrite_base_url']=base_url
+        updated['rewrite_model']=model
     if not isinstance(updated['square_auto_publish'],bool):
         return jsonify({'message':'Auto publish must be true or false'}),400
+    try:
+        if isinstance(updated['square_sleep_min_minutes'],bool) or isinstance(updated['square_sleep_max_minutes'],bool):
+            raise ValueError
+        updated['square_sleep_min_minutes']=int(updated['square_sleep_min_minutes'])
+        updated['square_sleep_max_minutes']=int(updated['square_sleep_max_minutes'])
+    except (ValueError,TypeError):
+        return jsonify({'message':'Post sleep bounds must be whole minutes'}),400
+    if updated['square_sleep_min_minutes']<0 or updated['square_sleep_max_minutes']<0:
+        return jsonify({'message':'Post sleep bounds cannot be negative'}),400
+    if updated['square_sleep_max_minutes']<updated['square_sleep_min_minutes']:
+        return jsonify({'message':'Maximum post sleep must be at least the minimum'}),400
     try: updated['opportunity_scan_interval_minutes']=int(updated['opportunity_scan_interval_minutes'])
     except (ValueError,TypeError): return jsonify({'message':'Scan interval must be 1 or 5 minutes'}),400
     if updated['opportunity_scan_interval_minutes'] not in (1,5):
@@ -2287,7 +2363,6 @@ def save_settings():
         if style not in range(1,6):
             return jsonify({'message':'Chart design must be between 1 and 5, or random'}),400
     updated['opportunity_chart_style']=style
-    updated['square_sleep_max_minutes']=max(updated['square_sleep_min_minutes'],updated['square_sleep_max_minutes'])
     with lock: CONFIG.write_text(json.dumps(updated,indent=2,ensure_ascii=False),encoding='utf-8')
     return jsonify(updated)
 def clear_dashboard():

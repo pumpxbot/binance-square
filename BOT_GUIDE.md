@@ -6,6 +6,8 @@
 3. Review the opportunity, generated post and real 1H chart.
 4. Publish from the dashboard, or enable **Automatically publish** in Simple settings before starting the scanner.
 
+Choose **Custom** for an HTTPS API that supports OpenAI Chat Completions, then enter its Base URL, model name and API key. The post sleep is randomly selected between the configured minimum and maximum after each successful post.
+
 The chart selector has five designs and a Random option. Each chart labels the coin, timeframe, Entry, TP1–TP3 and Stop Loss. TP levels are projections, not confirmed price levels.
 
 ## Binance Square

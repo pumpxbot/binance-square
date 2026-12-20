@@ -2,12 +2,13 @@ import os, json, re, time, sqlite3, threading, hashlib, html, io, textwrap, cale
 from pathlib import Path
 from datetime import datetime, timezone, timedelta
 from urllib.parse import quote
-from flask import Flask, request, jsonify, send_from_directory, render_template_string, Response
+from flask import Flask, request, jsonify, send_from_directory, render_template_string, Response, g
 from dotenv import load_dotenv
 import requests
 from urllib.parse import urlparse, unquote
 from requests.exceptions import Timeout, ConnectionError as RequestsConnectionError
 from PIL import Image, ImageDraw, ImageFont
+from contextvars import ContextVar
 import opportunity_scanner as opp
 import opportunity_image as opp_image
 import branded_images as branded
@@ -18,14 +19,65 @@ DATA=Path(os.getenv('DATA_DIR',str(ROOT/'data'))).resolve(); DATA.mkdir(parents=
 CONFIG=DATA/'config.json'
 if not CONFIG.exists(): shutil.copy2(ROOT/'config.json',CONFIG)
 DB=DATA/'news.db'
-opp_status={'state':'idle','checked':0,'universe':0,'new':0,'signals':0,'duplicates':0,'errors':0,'last_scan':None,'last_error':'','selected':'','publish_state':'waiting for scan'}
-opp_scan_lock=threading.Lock()
-opportunity_process_lock=threading.Lock()
-opportunity_lifecycle_lock=threading.Lock()
-opportunity_manual_stop=threading.Event()
+ACCOUNT_IDS=('account1','account2')
+ACCOUNT_NAMES={'account1':'Compte 1','account2':'Compte 2'}
+current_account=ContextVar('current_account',default='account1')
+
+def account_data_dir(account_id=None):
+    account_id=account_id or current_account.get()
+    return DATA if account_id=='account1' else DATA/'accounts'/account_id
+
+def account_config_path(account_id=None):
+    return account_data_dir(account_id)/'config.json'
+
+def account_db_path(account_id=None):
+    return account_data_dir(account_id)/'news.db'
+
+def account_secret_path(account_id=None):
+    return account_data_dir(account_id)/'api_keys.json'
+
+def new_account_runtime():
+    return {
+        'running':False,
+        'state':{'last_error':'','draft_status':'idle','draft_error':''},
+        'opportunity':{'state':'idle','checked':0,'universe':0,'new':0,'signals':0,'duplicates':0,'errors':0,'last_scan':None,'last_error':'','selected':'','publish_state':'waiting for scan'},
+        'stop':threading.Event(),
+        'manual_stop':threading.Event(),
+        'threads':[],
+        'manual_threads':[],
+        'scan_lock':threading.Lock(),
+        'process_lock':threading.Lock(),
+        'lifecycle_lock':threading.Lock(),
+        'publish_lock':threading.Lock(),
+        'started_at':None,
+    }
+
+account_runtimes={account_id:new_account_runtime() for account_id in ACCOUNT_IDS}
+
+def runtime():
+    return account_runtimes[current_account.get()]
+
+opp_status=account_runtimes['account1']['opportunity']
+opp_scan_lock=account_runtimes['account1']['scan_lock']
+opportunity_process_lock=account_runtimes['account1']['process_lock']
+opportunity_lifecycle_lock=account_runtimes['account1']['lifecycle_lock']
+opportunity_manual_stop=account_runtimes['account1']['manual_stop']
 coingecko_trending_cache={'fetched_at':0.0,'coins':[]}
 coingecko_trending_lock=threading.Lock()
 app=Flask(__name__)
+
+@app.before_request
+def select_account_context():
+    account_id=request.args.get('account','account1')
+    if account_id not in ACCOUNT_IDS:
+        return jsonify({'message':'Unknown account'}),400
+    g.account_context_token=current_account.set(account_id)
+
+@app.teardown_request
+def reset_account_context(error=None):
+    token=getattr(g,'account_context_token',None)
+    if token is not None:
+        current_account.reset(token)
 
 @app.before_request
 def require_dashboard_auth():
@@ -78,7 +130,7 @@ started_at=None; source_baselined=set(); generating=set(); chart_queue_lock=thre
 def now(): return datetime.now(timezone.utc).isoformat(timespec='seconds')
 def cfg():
     with lock:
-        result=json.loads(CONFIG.read_text(encoding='utf-8'))
+        result=json.loads(account_config_path().read_text(encoding='utf-8'))
         result.setdefault('opportunity_scan_interval_minutes',5)
         result.setdefault('opportunity_chart_style',1)
         result.setdefault('rewrite_provider','gemini')
@@ -98,7 +150,7 @@ def configured_prompt(name):
     return value if isinstance(value,str) and value.strip() else PROMPT_DEFAULTS[name]
 
 def init():
-    with sqlite3.connect(DB) as db:
+    with sqlite3.connect(account_db_path()) as db:
         db.execute('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, uid TEXT UNIQUE, source TEXT, author TEXT, title TEXT, body TEXT, url TEXT, created TEXT, received TEXT, coins TEXT, score INTEGER, reasons TEXT, verified INTEGER DEFAULT 0)')
         db.execute('CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY, event_id INTEGER UNIQUE, text TEXT, image TEXT, engine TEXT, created TEXT, FOREIGN KEY(event_id) REFERENCES events(id))')
         for table, col in [('events','image_url TEXT'),('drafts','image_engine TEXT')]:
@@ -133,7 +185,7 @@ def init():
         db.commit()
 def insert_new_draft(event_id,content,path,engine,image_engine):
     """Atomically reserve a lifetime-unique draft ID, even across restarts."""
-    with lock, sqlite3.connect(DB) as db:
+    with lock, sqlite3.connect(account_db_path()) as db:
         db.execute('BEGIN IMMEDIATE')
         saved=db.execute("SELECT value FROM runtime_meta WHERE key='next_draft_id'").fetchone()
         next_id=int(saved[0]) if saved else 1
@@ -152,11 +204,11 @@ def insert_new_draft(event_id,content,path,engine,image_engine):
         return next_id
 
 def rows(sql,args=()):
-    with lock, sqlite3.connect(DB) as db:
+    with lock, sqlite3.connect(account_db_path()) as db:
         db.row_factory=sqlite3.Row
         return [dict(r) for r in db.execute(sql,args).fetchall()]
 def execsql(sql,args=()):
-    with lock, sqlite3.connect(DB) as db:
+    with lock, sqlite3.connect(account_db_path()) as db:
         c=db.execute(sql,args); db.commit(); return c.lastrowid
 
 NEWS_WORDS=('breaking','launch','listing','listed','delist','hack','exploit','etf','approval','approved','upgrade','partnership','sec','lawsuit','investigation','outage','mainnet','airdrop','funding','liquidation','exchange','protocol','network','token','bitcoin','ethereum','solana','crypto','blockchain','binance','coinbase','regulation')
@@ -406,7 +458,7 @@ def ingest(source,author,title,body,url,created=None,uid=None,image_url=''):
     # Persist independently of events (events are cleared after successful publishing).
     # Canonical source URL is preferred to transient feed item IDs.
     stable_key=hashlib.sha256((str(source).lower()+'|'+(str(url).split('#')[0].rstrip('/') or str(uid))).encode('utf-8')).hexdigest()
-    with lock, sqlite3.connect(DB) as db:
+    with lock, sqlite3.connect(account_db_path()) as db:
         cur=db.execute('INSERT OR IGNORE INTO filtered_feed_seen(uid,first_seen) VALUES(?,?)',(stable_key,now()))
         db.commit()
         if cur.rowcount == 0:
@@ -469,14 +521,16 @@ WRITING_PROVIDERS=tuple(AI_DEFAULTS)
 
 # V17: credentials entered in Settings are kept in a separate local file,
 # never returned by GET /api/settings or written into config.json.
-SECRETS=DATA/'api_keys.json'
 def read_secrets():
     try:
-        value=json.loads(SECRETS.read_text(encoding='utf-8'))
+        value=json.loads(account_secret_path().read_text(encoding='utf-8'))
         return value if isinstance(value,dict) else {}
     except (OSError,ValueError): return {}
 def get_secret(name):
-    return str(read_secrets().get(name,'') or os.getenv(name,'')).strip()
+    saved=read_secrets().get(name,'')
+    if saved or current_account.get()=='account2':
+        return str(saved or '').strip()
+    return str(os.getenv(name,'')).strip()
 def update_secrets(changes):
     with lock:
         current=read_secrets()
@@ -484,8 +538,10 @@ def update_secrets(changes):
             if name not in set(AI_KEY_NAMES.values())|{'BINANCE_SQUARE_OPENAPI_KEY'}: continue
             if not isinstance(value,str): continue
             if value.strip(): current[name]=value.strip()
-        SECRETS.write_text(json.dumps(current,indent=2),encoding='utf-8')
-        try: os.chmod(SECRETS,0o600)
+        path=account_secret_path()
+        path.parent.mkdir(parents=True,exist_ok=True)
+        path.write_text(json.dumps(current,indent=2),encoding='utf-8')
+        try: os.chmod(path,0o600)
         except OSError: pass
 
 def ai_options(purpose='rewrite'):
@@ -944,7 +1000,7 @@ def original_image(event,event_id):
         if im.width*im.height>20_000_000: return None
         im.load()
         path=f'news_{event_id}_original.png'
-        im.convert('RGB').save(DATA/path,format='PNG',optimize=True)
+        im.convert('RGB').save(account_data_dir()/path,format='PNG',optimize=True)
         return path
     except Exception:
         return None
@@ -977,7 +1033,7 @@ def generate_image_ai(event,event_id):
             inline=part.get('inlineData') or part.get('inline_data') or {}
             if inline.get('data'):
                 generated=Image.open(io.BytesIO(base64.b64decode(inline['data']))).convert('RGB')
-                path=f'news_{event_id}_ai.png'; generated.save(DATA/path); return path
+                path=f'news_{event_id}_ai.png'; generated.save(account_data_dir()/path); return path
     return None
 
 def fallback(event):
@@ -999,7 +1055,7 @@ def graphic(event,event_id):
     for i,line in enumerate(lines): d.text((90,235+i*65),line,font=medium,fill=(225,233,243))
     d.line((90,550,1110,550),fill=(68,101,131),width=2)
     # Do not print source attribution inside the generated fallback graphic.
-    path=f'news_{event_id}.png'; im.save(DATA/path); return path
+    path=f'news_{event_id}.png'; im.save(account_data_dir()/path); return path
 
 def schedule_generate(event_id):
     if is_sleeping(): return
@@ -1032,14 +1088,15 @@ def sleep_remaining_seconds():
     except (ValueError,TypeError): return 0
 
 def cleanup_after_post_sleep():
+    rt=runtime()
     pacing=square_pacing()
     deadline=pacing.get('next_eligible_at','')
     if pacing['status']=='sleeping' or not deadline: return False
-    with sqlite3.connect(DB) as db:
+    with sqlite3.connect(account_db_path()) as db:
         previous=db.execute("SELECT value FROM runtime_meta WHERE key='post_sleep_cleanup_deadline'").fetchone()
     if previous and previous[0]==deadline: return False
-    with opportunity_process_lock:
-        with lock,sqlite3.connect(DB) as db:
+    with rt['process_lock']:
+        with lock,sqlite3.connect(account_db_path()) as db:
             db.execute('BEGIN IMMEDIATE')
             previous=db.execute("SELECT value FROM runtime_meta WHERE key='post_sleep_cleanup_deadline'").fetchone()
             if previous and previous[0]==deadline:
@@ -1065,12 +1122,12 @@ def cleanup_after_post_sleep():
             db.execute('INSERT INTO opportunity_activity(created,kind,symbol,detail) VALUES(?,?,?,?)',
                        (now(),'SLEEP_CLEANUP','','Old opportunities and unpublished drafts cleared after post sleep; published history preserved'))
             db.commit()
-    opp_status.update(selected='',publish_state='post sleep complete; dashboard cleared; waiting for fresh scan')
+    rt['opportunity'].update(selected='',publish_state='post sleep complete; dashboard cleared; waiting for fresh scan')
     return True
 
 def archive_and_clear_cycle(draft_id,deadline):
     """Archive only the confirmed post and retain other opportunity drafts."""
-    with lock,sqlite3.connect(DB) as db:
+    with lock,sqlite3.connect(account_db_path()) as db:
         db.row_factory=sqlite3.Row
         draft=db.execute('SELECT d.*,e.title,e.url FROM drafts d LEFT JOIN events e ON e.id=d.event_id WHERE d.id=?',(draft_id,)).fetchone()
         if draft:
@@ -1080,7 +1137,8 @@ def archive_and_clear_cycle(draft_id,deadline):
             db.execute('DELETE FROM events WHERE id=? AND NOT EXISTS (SELECT 1 FROM drafts WHERE event_id=events.id)',
                        (draft['event_id'],))
         db.commit()
-        state['draft_status']='sleeping'; state['draft_error']=''
+        runtime()['state']['draft_status']='sleeping'
+        runtime()['state']['draft_error']=''
 
 def confirm_square_post(draft_id):
     """Record a post ALREADY published manually; never send a post to Binance."""
@@ -1106,14 +1164,13 @@ def confirm_square_post(draft_id):
             try: opportunity_id=int(origin[0]['uid'].split(':',1)[1])
             except (ValueError,IndexError): opportunity_id=None
             if opportunity_id is not None:
-                execsql("UPDATE opportunity_alerts SET status='PUBLISHED',publish_error='' WHERE id=?",(opportunity_id,))
+                execsql("UPDATE opportunity_alerts SET status='PUBLISHED',publish_error='',posted_at=? WHERE id=?",
+                        (current,opportunity_id))
         return True,deadline
 
 
 # Square publishing uses Binance's own maintained scripts, never exchange trading endpoints.
 SQUARE_SKILL=DATA/'square-post'
-publish_lock=threading.Lock()
-
 def install_square_skill():
     """Download the official skill archive to this machine; no API key needed."""
     if (SQUARE_SKILL/'scripts'/'post-text.mjs').exists(): return True,'Official scripts already installed'
@@ -1134,18 +1191,27 @@ def square_ready():
 
 def publish_square(draft_id, manual=False):
     """Single-flight publish, fail closed; never retry an ambiguous request automatically."""
-    if not publish_lock.acquire(blocking=False): return False,'Another Square publish is running'
+    rt=runtime()
+    if not rt['publish_lock'].acquire(blocking=False): return False,'Another Square publish is running'
     try:
-        if not manual and (not state['running'] or stop.is_set() or not cfg().get('square_auto_publish',False)):
+        if not manual and (not rt['running'] or rt['stop'].is_set() or not cfg().get('square_auto_publish',False)):
             return False,'Auto publishing disabled or monitoring stopped'
         key_ok,node_ok,scripts_ok=square_ready()
         if not all((key_ok,node_ok,scripts_ok)): return False,'Missing Square key, Node.js 18+, or official scripts (Install scripts first)'
         with lock:
-            draft=rows('SELECT id,text,image,created,image_engine FROM drafts WHERE id=?',(draft_id,))
+            draft=rows('''SELECT d.id,d.text,d.image,d.created,d.image_engine,e.source,e.uid
+                FROM drafts d JOIN events e ON e.id=d.event_id WHERE d.id=?''',(draft_id,))
             if not draft: return False,'Draft not found'
             draft=draft[0]
             if rows('SELECT draft_id FROM square_post_log WHERE draft_id=?',(draft_id,)): return False,'Already published'
             if rows('SELECT draft_id FROM square_publish_attempt WHERE draft_id=?',(draft_id,)): return False,'Already attempted; check Square before trying again'
+            if draft['source']=='opportunity':
+                try: opportunity_id=int(draft['uid'].split(':',1)[1])
+                except (ValueError,IndexError): opportunity_id=None
+                if opportunity_id is not None:
+                    alert=rows('SELECT symbol FROM opportunity_alerts WHERE id=?',(opportunity_id,))
+                    if alert and opp.coin_base(alert[0]['symbol']) in opp.recently_published_coin_bases(account_db_path()):
+                        return False,'This coin was already posted within the last 24 hours'
             pacing=square_pacing()
             if pacing['status']=='sleeping': return False,'Square sleep in progress'
             if pacing['next_eligible_at'] and draft['created']<=pacing['next_eligible_at']:
@@ -1157,8 +1223,9 @@ def publish_square(draft_id, manual=False):
             source_image=bool(draft.get('image')) and not str(draft.get('image_engine') or '').startswith('Graphic')
             image_file=None
             if attach_images and source_image:
-                image_file=(DATA/str(draft['image'])).resolve()
-                if not image_file.is_relative_to(DATA.resolve()):
+                data_dir=account_data_dir()
+                image_file=(data_dir/str(draft['image'])).resolve()
+                if not image_file.is_relative_to(data_dir.resolve()):
                     return False,'Image attachment blocked: invalid image path. Nothing was published.'
                 if not image_file.is_file():
                     return False,'Image attachment failed: original image file is missing. Nothing was published.'
@@ -1196,7 +1263,7 @@ def publish_square(draft_id, manual=False):
         execsql('UPDATE square_publish_attempt SET status=?,result=? WHERE draft_id=?',
                 ('needs_review',output,draft_id))
         return False,('Image post not confirmed. No cooldown started; auto-publish will inspect the NEXT eligible draft. Check Square for a possible post before retrying this draft. No text-only fallback was attempted. ' if image_file is not None else 'Text post not confirmed. No cooldown started; auto-publish will inspect the NEXT eligible draft. Check Square before retrying this draft. ')+output[-500:]
-    finally: publish_lock.release()
+    finally: rt['publish_lock'].release()
 
 def square_auto_worker():
     """After each successful post sleep, consider only drafts CREATED after cooldown ended."""
@@ -1468,7 +1535,7 @@ def remove_small_tradingview_play(image_path):
                 candidates.append((white-outer_white,cx,cy,rad))
                 break
         if not candidates:
-            opp_status['publish_state']='no eligible fresh alert; waiting for next scan'
+            runtime()['opportunity']['publish_state']='no eligible fresh alert; waiting for next scan'
             return False
         candidates.sort(reverse=True)
         _,cx,cy,rad=candidates[0]
@@ -1703,14 +1770,15 @@ def tradingview_chart_screenshot(url,event_id):
                 for _,loc in candidates[:6]:
                     path=tradingview_chart_filename(url,event_id)
                     try:
-                        loc.screenshot(path=str(DATA/path),timeout=15000,animations='disabled')
-                        with Image.open(DATA/path) as im:
+                        data_dir=account_data_dir()
+                        loc.screenshot(path=str(data_dir/path),timeout=15000,animations='disabled')
+                        with Image.open(data_dir/path) as im:
                             if im.width>=600 and im.height>=260 and 1.35<=im.width/im.height<=5.0:
-                                remove_tiny_play_on_light_chart(DATA/path) or remove_small_tradingview_play(DATA/path) or remove_tradingview_play_overlay(DATA/path)
+                                remove_tiny_play_on_light_chart(data_dir/path) or remove_small_tradingview_play(data_dir/path) or remove_tradingview_play_overlay(data_dir/path)
                                 return path
-                        (DATA/path).unlink(missing_ok=True)
+                        (data_dir/path).unlink(missing_ok=True)
                     except Exception:
-                        (DATA/path).unlink(missing_ok=True)
+                        (data_dir/path).unlink(missing_ok=True)
             finally: browser.close()
     except Exception as exc:
         state['last_error']='TradingView chart capture: '+type(exc).__name__+' (check Chromium and page access)'
@@ -1892,7 +1960,7 @@ def x_loop():
         try:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as p:
-                ctx=p.chromium.launch_persistent_context(str(DATA/'x_profile'),headless=True)
+                ctx=p.chromium.launch_persistent_context(str(account_data_dir()/'x_profile'),headless=True)
                 page=ctx.pages[0] if ctx.pages else ctx.new_page()
                 while not stop.is_set() and not is_sleeping() and cfg().get('x_browser_enabled'):
                     c=cfg(); targets=[]
@@ -1937,22 +2005,24 @@ def opportunity_reset_max_id():
     return int(found[0]['value']) if found else 0
 
 def opportunity_scan_once(manual=False):
-    if not opp_scan_lock.acquire(blocking=False):
+    rt=runtime()
+    opp_state=rt['opportunity']
+    if not rt['scan_lock'].acquire(blocking=False):
         return False
     try:
-        opp_status.update(state='scanning',checked=0,new=0,signals=0,duplicates=0,errors=0,last_error='',selected='',publish_state='scanning')
+        opp_state.update(state='scanning',checked=0,new=0,signals=0,duplicates=0,errors=0,last_error='',selected='',publish_state='scanning')
         def progress(checked,universe,found,errors):
-            opp_status.update(checked=checked,universe=universe,new=found,errors=errors)
-        scan_stop=opportunity_manual_stop if manual else stop
-        result=opp.scan(DB,limit=100,minimum_rr=2.0,stop=scan_stop,progress=progress)
-        opp_status.update(result)
+            opp_state.update(checked=checked,universe=universe,new=found,errors=errors)
+        scan_stop=rt['manual_stop'] if manual else rt['stop']
+        result=opp.scan(account_db_path(),limit=100,minimum_rr=2.0,stop=scan_stop,progress=progress)
+        opp_state.update(result)
         opportunity_log('SCAN','',str(result.get('checked',0))+' checked · '+str(result.get('signals',0))+' signals · '+str(result.get('duplicates',0))+' duplicates · '+str(result.get('new',0))+' new · '+str(result.get('errors',0))+' errors')
-        opp_status.update(state='ready',last_scan=now())
+        opp_state.update(state='ready',last_scan=now())
     except Exception as exc:
-        opp_status.update(state='error',last_error=str(exc)[:200],last_scan=now())
+        opp_state.update(state='error',last_error=str(exc)[:200],last_scan=now())
         opportunity_log('SCAN_ERROR','',str(exc)[:250])
     finally:
-        opp_scan_lock.release()
+        rt['scan_lock'].release()
     return True
 
 def coingecko_trending_coins():
@@ -2031,7 +2101,7 @@ def select_hype_opportunity(candidates):
     return selected,reason.strip()[:240]
 
 def opportunity_process_new_scan(previous_max_id, manual=False):
-    with opportunity_process_lock:
+    with runtime()['process_lock']:
         _opportunity_process_new_scan(previous_max_id,manual)
 
 def write_opportunity_post(alert):
@@ -2139,107 +2209,134 @@ def _opportunity_process_new_scan(previous_max_id, manual=False):
     Old WATCH alerts are never used as a backlog. A draft is saved only after
     AI writing succeeds; automatic Square publishing is optional.
     """
-    if manual and opportunity_manual_stop.is_set():return
-    if (not manual and (not state['running'] or stop.is_set())) or is_sleeping():
-        opp_status['publish_state']='Smart Sleep; wait for fresh scan' if is_sleeping() else 'not running'
+    rt=runtime()
+    opp_state=rt['opportunity']
+    if manual and rt['manual_stop'].is_set():return
+    if (not manual and (not rt['running'] or rt['stop'].is_set())) or is_sleeping():
+        opp_state['publish_state']='Smart Sleep; wait for fresh scan' if is_sleeping() else 'not running'
         return
     with lock:
         candidates=rows("""SELECT * FROM opportunity_alerts
             WHERE status='WATCH' AND id>? AND expires>?
             ORDER BY rr DESC, id DESC""",(previous_max_id,now()))
         if not candidates:
-            opp_status['publish_state']='no eligible fresh alert; waiting for next scan'
+            opp_state['publish_state']='no eligible fresh alert; waiting for next scan'
+            return
+        recent_coin_posts=opp.recently_published_coin_bases(account_db_path())
+        candidates=[item for item in candidates if opp.coin_base(item['symbol']) not in recent_coin_posts]
+        if not candidates:
+            opp_state['publish_state']='coin already posted within 24h; waiting for next scan'
             return
         # Select one new setup using 24-hour search interest and AI.
         item=None
         try:
             item,selection_reason=select_hype_opportunity(candidates)
-            opp_status['hype_selection']=selection_reason
+            opp_state['hype_selection']=selection_reason
         except requests.Timeout:
-            opp_status['publish_state']='CoinGecko or AI hype selection timed out; retry the scan or use a faster AI model'
+            opp_state['publish_state']='CoinGecko or AI hype selection timed out; retry the scan or use a faster AI model'
             opportunity_log('HYPE_SELECTION_ERROR','','CoinGecko or AI request timed out')
             return
         except Exception as exc:
-            opp_status['publish_state']='hype selection failed: '+str(exc)[:140]
+            opp_state['publish_state']='hype selection failed: '+str(exc)[:140]
             opportunity_log('HYPE_SELECTION_ERROR','',str(exc)[:250])
             return
         # No earlier scan's opportunities may be recycled after sleep.
         execsql("UPDATE opportunity_alerts SET status='SELECTED' WHERE id=? AND status='WATCH'",(item['id'],))
-    opp_status.update(selected=item['symbol']+' '+item['side'],publish_state='preparing draft')
-    opportunity_log('SELECTED',item['symbol'],item['side']+' · '+opp_status.get('hype_selection','AI-selected 24h trend'))
+    opp_state.update(selected=item['symbol']+' '+item['side'],publish_state='preparing draft')
+    opportunity_log('SELECTED',item['symbol'],item['side']+' · '+opp_state.get('hype_selection','AI-selected 24h trend'))
     try:
-        opp_status['publish_state']='writing original post'
+        opp_state['publish_state']='writing original post'
         content=write_opportunity_post(item)
-        if (manual and opportunity_manual_stop.is_set()) or (not manual and (not state['running'] or stop.is_set())):
+        if (manual and rt['manual_stop'].is_set()) or (not manual and (not rt['running'] or rt['stop'].is_set())):
             return
         image_rel='opportunity_charts/alert_'+str(item['id'])+'.png'
-        branded.branded_chart(item,DATA/image_rel,style=cfg().get('opportunity_chart_style',1))
-        if (manual and opportunity_manual_stop.is_set()) or (not manual and (not state['running'] or stop.is_set())):
+        data_dir=account_data_dir()
+        branded.branded_chart(item,data_dir/image_rel,style=cfg().get('opportunity_chart_style',1))
+        if (manual and rt['manual_stop'].is_set()) or (not manual and (not rt['running'] or rt['stop'].is_set())):
             return
         eid=execsql('INSERT INTO events(uid,source,author,title,body,url,created,received,coins,score,reasons,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
             ('opportunity:'+str(item['id']),'opportunity','Opportunity Scanner',item['symbol']+' '+item['side'],item['reason'],'',item['created'],now(),item['symbol'],0,'Rules-based conditional setup',0))
         draft_id=insert_new_draft(eid,content,image_rel,'Opportunity Scanner','Opportunity real chart')
         execsql("UPDATE opportunity_alerts SET status='DRAFT' WHERE id=?",(item['id'],))
-        opp_status['publish_state']='draft #'+str(draft_id)
+        opp_state['publish_state']='draft #'+str(draft_id)
         opportunity_log('DRAFT',item['symbol'],'Draft #'+str(draft_id)+' with chart image')
         if not cfg().get('square_auto_publish',False):return
-        if not state['running']:
-            opp_status['publish_state']='draft ready; start bot to enable auto publish'
+        if not rt['running']:
+            opp_state['publish_state']='draft ready; start bot to enable auto publish'
             return
         if not all(square_ready()):
-            opp_status['publish_state']='draft ready; Square connection unavailable'
+            opp_state['publish_state']='draft ready; Square connection unavailable'
             return
         # Re-check cooldown before posting. No manual=True pacing bypass.
-        if is_sleeping() or stop.is_set():return
+        if is_sleeping() or rt['stop'].is_set():return
         ok,message=publish_square(draft_id,manual=False)
         execsql('UPDATE opportunity_alerts SET status=?,publish_error=? WHERE id=?',
             ('PUBLISHED' if ok else 'NEEDS_REVIEW',str(message)[:500] if not ok else '',item['id']))
-        opp_status['publish_state']='published; Smart Sleep' if ok else 'publish needs review'
+        opp_state['publish_state']='published; Smart Sleep' if ok else 'publish needs review'
         opportunity_log('PUBLISHED' if ok else 'PUBLISH_ERROR',item['symbol'],str(message)[:250])
 
     except Exception as exc:
         execsql('UPDATE opportunity_alerts SET status=?,publish_error=? WHERE id=?',('NEEDS_REVIEW',str(exc)[:500],item['id']))
-        opp_status['publish_state']='error: '+str(exc)[:140]
+        opp_state['publish_state']='error: '+str(exc)[:140]
         opportunity_log('ERROR',item['symbol'],str(exc)[:250])
 
 def opportunity_worker():
+    rt=runtime()
+    opp_state=rt['opportunity']
     # One complete scan per cycle. After a successful post, wait out Smart
     # Sleep and begin a FRESH scan; never drain previous alerts.
-    while not stop.is_set():
+    while not rt['stop'].is_set():
         cleanup_after_post_sleep()
         if is_sleeping():
-            opp_status['publish_state']='Smart Sleep; next fresh scan after cooldown'
-            if stop.wait(min(10,max(1,sleep_remaining_seconds()))):break
+            opp_state['publish_state']='Smart Sleep; next fresh scan after cooldown'
+            if rt['stop'].wait(min(10,max(1,sleep_remaining_seconds()))):break
             continue
         previous_max_id=rows("SELECT COALESCE(MAX(id),0) AS n FROM opportunity_alerts")[0]["n"]
         scanned=opportunity_scan_once()
-        if scanned and opp_status['state']=='ready' and not stop.is_set():
+        if scanned and opp_state['state']=='ready' and not rt['stop'].is_set():
             opportunity_process_new_scan(previous_max_id)
         if is_sleeping():continue
         interval=int(cfg().get('opportunity_scan_interval_minutes',5))
-        if stop.wait(60 if interval==1 else 300):break
+        if rt['stop'].wait(60 if interval==1 else 300):break
 
 def start():
-    global started_at
-    if state['running']: return
-    threads[:]=[t for t in threads if t.is_alive()]
-    if threads: raise RuntimeError('Previous workers still stopping; retry Start in a few seconds')
-    started_at=datetime.now(timezone.utc)
-    stop.clear(); state['running']=True; state['draft_error']=''
-    for target in [opportunity_worker]:
-        t=threading.Thread(target=target,daemon=True); t.start(); threads.append(t)
+    rt=runtime()
+    if rt['running']: return
+    rt['threads'][:]=[t for t in rt['threads'] if t.is_alive()]
+    rt['manual_threads'][:]=[t for t in rt['manual_threads'] if t.is_alive()]
+    if rt['threads'] or rt['manual_threads'] or rt['scan_lock'].locked():
+        raise RuntimeError('Previous scans are still stopping; retry Start in a few seconds')
+    rt['started_at']=datetime.now(timezone.utc)
+    rt['stop'].clear(); rt['manual_stop'].clear(); rt['running']=True; rt['state']['draft_error']=''
+    account_id=current_account.get()
+    def run_for_account():
+        token=current_account.set(account_id)
+        try:
+            opportunity_worker()
+        except Exception as exc:
+            rt['opportunity']['state']='error'
+            rt['opportunity']['last_error']=str(exc)[:200]
+            rt['opportunity']['publish_state']='worker error: '+type(exc).__name__
+        finally:
+            rt['running']=False
+            current_account.reset(token)
+    thread=threading.Thread(target=run_for_account,daemon=True,name='opportunity-'+account_id)
+    thread.start(); rt['threads'].append(thread)
 
 def stop_all():
-    opportunity_manual_stop.set()
-    stop.set(); state['running']=False
-    for t in list(threads):
+    rt=runtime()
+    rt['manual_stop'].set()
+    rt['stop'].set(); rt['running']=False
+    for t in list(rt['threads'])+list(rt['manual_threads']):
         if t is not threading.current_thread(): t.join(timeout=3)
-    threads[:]=[t for t in threads if t.is_alive()]
+    rt['threads'][:]=[t for t in rt['threads'] if t.is_alive()]
+    rt['manual_threads'][:]=[t for t in rt['manual_threads'] if t.is_alive()]
 
 def reset_opportunity_cycle():
-    with opp_scan_lock:
-        with opportunity_process_lock:
-            with lock, sqlite3.connect(DB) as db:
+    rt=runtime()
+    with rt['scan_lock']:
+        with rt['process_lock']:
+            with lock, sqlite3.connect(account_db_path()) as db:
                 db.execute('BEGIN IMMEDIATE')
                 max_id=db.execute('SELECT COALESCE(MAX(id),0) FROM opportunity_alerts').fetchone()[0]
                 db.execute("INSERT OR REPLACE INTO runtime_meta(key,value) VALUES('opportunity_reset_max_id',?)",(str(max_id),))
@@ -2248,7 +2345,7 @@ def reset_opportunity_cycle():
                 db.execute('INSERT INTO opportunity_activity(created,kind,symbol,detail) VALUES(?,?,?,?)',
                            (now(),'RESET','','Opportunity alerts and duplicate cooldown reset; drafts and published history preserved'))
                 db.commit()
-    opp_status.update(state='idle',checked=0,universe=0,new=0,signals=0,duplicates=0,errors=0,
+    rt['opportunity'].update(state='idle',checked=0,universe=0,new=0,signals=0,duplicates=0,errors=0,
                       last_scan=None,last_error='',selected='',
                       publish_state='reset complete; waiting for scan')
 
@@ -2256,46 +2353,74 @@ def reset_opportunity_cycle():
 def home(): return render_template_string(PAGE)
 @app.get('/api/status')
 def status():
+    rt=runtime()
     cleanup_after_post_sleep()
     key_ok,node_ok,scripts_ok=square_ready()
     return jsonify({
-        'running':state['running'],'error':state.get('last_error',''),
-        'opportunity':opp_status,'square_pacing':square_pacing(),
+        'running':rt['running'],'error':rt['state'].get('last_error',''),
+        'opportunity':rt['opportunity'],'square_pacing':square_pacing(),
         'sleeping':is_sleeping(),'sleep_remaining_seconds':sleep_remaining_seconds(),
         'square_api':{'key_configured':key_ok,'node_available':node_ok,'scripts_installed':scripts_ok},
+        'accounts':accounts_status(),
     })
+
+def accounts_status():
+    result=[]
+    for account_id in ACCOUNT_IDS:
+        token=current_account.set(account_id)
+        try:
+            rt=runtime()
+            pacing=square_pacing()
+            result.append({
+                'id':account_id,'name':ACCOUNT_NAMES[account_id],
+                'running':rt['running'],'sleeping':pacing['status']=='sleeping',
+                'sleep_remaining_seconds':sleep_remaining_seconds(),
+                'publish_state':rt['opportunity'].get('publish_state',''),
+            })
+        finally:
+            current_account.reset(token)
+    return result
 
 @app.get('/api/opportunities')
 def opportunities():
     cleanup_after_post_sleep()
     items=rows('SELECT * FROM opportunity_alerts WHERE id>? ORDER BY id DESC LIMIT 3',(opportunity_reset_max_id(),))
-    return jsonify({'status':opp_status,'items':items})
+    return jsonify({'status':runtime()['opportunity'],'items':items})
 
 @app.post('/api/opportunities/scan')
 def opportunity_scan_manual():
+    rt=runtime()
     cleanup_after_post_sleep()
     if is_sleeping():
         return jsonify({'message':'Smart Sleep is active. Manual scans resume when the cooldown ends.'}),409
-    with opportunity_lifecycle_lock:
-        if opp_scan_lock.locked(): return jsonify({'message':'Scan already running','status':opp_status})
+    with rt['lifecycle_lock']:
+        if rt['scan_lock'].locked(): return jsonify({'message':'Scan already running','status':rt['opportunity']})
         # Do not start a second scanner while the bot worker is already scanning.
+        account_id=current_account.get()
         def run_manual_scan():
-            previous_max_id=rows("SELECT COALESCE(MAX(id),0) AS n FROM opportunity_alerts")[0]['n']
-            scanned=opportunity_scan_once(manual=True)
-            if scanned and opp_status['state']=='ready' and not opportunity_manual_stop.is_set():
-                opportunity_process_new_scan(previous_max_id,manual=True)
-        opportunity_manual_stop.clear()
-        threading.Thread(target=run_manual_scan,daemon=True).start()
-    return jsonify({'message':'Opportunity scan started','status':opp_status})
+            token=current_account.set(account_id)
+            try:
+                previous_max_id=rows("SELECT COALESCE(MAX(id),0) AS n FROM opportunity_alerts")[0]['n']
+                scanned=opportunity_scan_once(manual=True)
+                if scanned and runtime()['opportunity']['state']=='ready' and not runtime()['manual_stop'].is_set():
+                    opportunity_process_new_scan(previous_max_id,manual=True)
+            finally:
+                current_account.reset(token)
+        rt['manual_stop'].clear()
+        thread=threading.Thread(target=run_manual_scan,daemon=True,name='manual-scan-'+account_id)
+        rt['manual_threads'].append(thread)
+        thread.start()
+    return jsonify({'message':'Opportunity scan started','status':rt['opportunity']})
 
 @app.get('/api/opportunity-activity')
 def opportunity_activity():
     return jsonify(rows('SELECT * FROM opportunity_activity ORDER BY id DESC LIMIT 100'))
 
 def reset_opportunities():
-    if state['running'] or opp_scan_lock.locked():
+    rt=runtime()
+    if rt['running'] or rt['scan_lock'].locked():
         return jsonify({'error':'Stop bot and wait for active scan to finish before reset'}),409
-    with lock, sqlite3.connect(DB) as db:
+    with lock, sqlite3.connect(account_db_path()) as db:
         db.execute('BEGIN IMMEDIATE')
         selected=db.execute("SELECT id FROM events WHERE source='opportunity'").fetchall()
         event_ids=[r[0] for r in selected]
@@ -2323,7 +2448,7 @@ def reset_opportunities():
         db.execute('INSERT INTO opportunity_activity(created,kind,symbol,detail) VALUES(?,?,?,?)',
                    (now(),'RESET','','Opportunity alerts and duplicate cooldown cleared; published history preserved'))
         db.commit()
-    opp_status.update(state='idle',checked=0,universe=0,new=0,signals=0,duplicates=0,errors=0,selected='',publish_state='reset complete; waiting for scan',last_error='')
+    rt['opportunity'].update(state='idle',checked=0,universe=0,new=0,signals=0,duplicates=0,errors=0,selected='',publish_state='reset complete; waiting for scan',last_error='')
     return jsonify({'ok':True,'message':'Opportunity Scanner reset complete'})
 
 def opportunity_toggle_auto_publish(opportunity_id):
@@ -2403,10 +2528,11 @@ def ai_check():
             stream=True,max_tokens=128,reasoning_effort='low',
         )
         if result:
-            if purpose=='score' and state.get('last_error','').startswith('AI scoring:'):
-                state['last_error']=''
-            if purpose=='rewrite' and state.get('draft_error','').startswith('AI rewrite:'):
-                state['draft_error']=''
+            rt=runtime()
+            if purpose=='score' and rt['state'].get('last_error','').startswith('AI scoring:'):
+                rt['state']['last_error']=''
+            if purpose=='rewrite' and rt['state'].get('draft_error','').startswith('AI rewrite:'):
+                rt['state']['draft_error']=''
         return jsonify({'ok':True,'provider':provider,'model':model,'message':'AI connection works' if result else 'Empty response'})
     except Exception as exc:
         if isinstance(exc,requests.HTTPError) and exc.response is not None:
@@ -2527,14 +2653,15 @@ def save_settings():
         if style not in range(1,6):
             return jsonify({'message':'Chart design must be between 1 and 5, or random'}),400
     updated['opportunity_chart_style']=style
-    with lock: CONFIG.write_text(json.dumps(updated,indent=2,ensure_ascii=False),encoding='utf-8')
+    with lock: account_config_path().write_text(json.dumps(updated,indent=2,ensure_ascii=False),encoding='utf-8')
     return jsonify(updated)
 def clear_dashboard():
     """Clear only transient work when stopped; preserve archive, settings and keys."""
+    rt=runtime()
     with lock:
-        if state['running'] or any(t.is_alive() for t in threads) or generating:
+        if rt['running'] or any(t.is_alive() for t in rt['threads']) or generating:
             return jsonify({'message':'Stop the bot and wait for workers to finish before cleaning.'}),409
-        with sqlite3.connect(DB) as db:
+        with sqlite3.connect(account_db_path()) as db:
             db.execute('DELETE FROM draft_retry')
             db.execute('DELETE FROM square_publish_attempt')
             db.execute('DELETE FROM drafts')
@@ -2545,20 +2672,22 @@ def clear_dashboard():
         with chart_queue_lock:
             global chart_selected
             chart_selected=False; chart_queue.clear(); chart_queued.clear()
-        state.update({'last_event':'','last_error':'','draft_error':'','draft_status':'idle','skipped_old':0,'skipped_baseline':0,'rejected_quality':0,'rss':'idle','tradingview':'idle','bluesky':'idle','x':'disabled'})
+        rt['state'].update({'last_error':'','draft_error':'','draft_status':'idle'})
     return jsonify({'ok':True,'message':'Dashboard cleared. Published posts, posting history, settings and keys preserved.'})
 
 @app.post('/api/start')
 def begin():
+    rt=runtime()
     try:
-        with opportunity_lifecycle_lock:start()
-        return jsonify(state)
+        with rt['lifecycle_lock']:start()
+        return jsonify({'running':rt['running'],'account':current_account.get()})
     except RuntimeError as exc: return jsonify({'message':str(exc)}),409
 @app.post('/api/stop-sleep')
 def stop_sleep():
     """Manually end only the current Smart Sleep, keeping monitoring running."""
+    rt=runtime()
     with lock:
-        if not state['running']:
+        if not rt['running']:
             return jsonify({'ok':False,'message':'Monitoring is stopped; press Start first.'}),409
         if not is_sleeping():
             return jsonify({'ok':False,'message':'No active Smart Sleep to stop.'}),409
@@ -2568,14 +2697,15 @@ def stop_sleep():
         # Persist the manual wake-up across restarts, without deleting publication history.
         execsql('UPDATE square_post_log SET next_eligible_at=? WHERE draft_id=?',
                 (now(),latest[0]['draft_id']))
-        state['draft_status']='idle'
+        rt['state']['draft_status']='idle'
     return jsonify({'ok':True,'message':'Smart Sleep stopped. Monitoring resumes within a few seconds.'})
 
 @app.post('/api/stop')
 def halt():
-    with opportunity_lifecycle_lock:
+    rt=runtime()
+    with rt['lifecycle_lock']:
         stop_all()
-    return jsonify({**state,'message':'Opportunity scanner stopped. Existing alerts, drafts, and published history were preserved.'})
+    return jsonify({'running':rt['running'],'message':ACCOUNT_NAMES[current_account.get()]+' stopped. Its data and settings were preserved.'})
 def test():
     ingest('demo','DEMO / NOT REAL NEWS','DEMO: $BTC network upgrade announced (sample only)','This is a synthetic sample used only to test the dashboard. No real announcement is claimed.','https://example.org/demo',now(),'demo:'+str(time.time()))
     return jsonify({'ok':True})
@@ -2601,12 +2731,22 @@ def square_attempts():
     return jsonify(rows('SELECT * FROM square_publish_attempt ORDER BY started DESC LIMIT 30'))
 
 @app.get('/images/<path:filename>')
-def images(filename): return send_from_directory(DATA,filename)
+def images(filename): return send_from_directory(account_data_dir(),filename)
 
-opp.init(DB)
+for _account_id in ACCOUNT_IDS:
+    _account_dir=account_data_dir(_account_id)
+    _account_dir.mkdir(parents=True,exist_ok=True)
+    _account_config=account_config_path(_account_id)
+    if not _account_config.exists():
+        shutil.copy2(ROOT/'config.json',_account_config)
+    _account_token=current_account.set(_account_id)
+    try:
+        init()
+        opp.init(account_db_path())
+    finally:
+        current_account.reset(_account_token)
 PAGE=(ROOT/'dashboard.html').read_text(encoding='utf-8')
 
 if __name__=='__main__':
-    init()
     if os.getenv('AUTO_START','false').lower() in ('1','true','yes'): start()
     app.run(host='0.0.0.0',port=int(os.getenv('PORT','5055')),debug=False,threaded=True)

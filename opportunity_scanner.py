@@ -20,14 +20,26 @@ def init(db_path):
           tp1 REAL NOT NULL, tp2 REAL NOT NULL, tp3 REAL NOT NULL, rr REAL NOT NULL,
           last_price REAL NOT NULL, reason TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'WATCH',
           created TEXT NOT NULL, expires TEXT NOT NULL, post_text TEXT NOT NULL,
+          posted_at TEXT NOT NULL DEFAULT '',
           UNIQUE(symbol,side,strategy,timeframe,created))''')
         db.execute('CREATE INDEX IF NOT EXISTS idx_opportunity_created ON opportunity_alerts(created)')
         db.execute('''CREATE TABLE IF NOT EXISTS opportunity_activity (
           id INTEGER PRIMARY KEY AUTOINCREMENT, created TEXT NOT NULL,
           kind TEXT NOT NULL, symbol TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '')''')
-        for column in ('auto_publish INTEGER NOT NULL DEFAULT 0', "publish_error TEXT NOT NULL DEFAULT ''"):
+        for column in ('auto_publish INTEGER NOT NULL DEFAULT 0', "publish_error TEXT NOT NULL DEFAULT ''",
+                       "posted_at TEXT NOT NULL DEFAULT ''"):
             try: db.execute('ALTER TABLE opportunity_alerts ADD COLUMN '+column)
             except sqlite3.OperationalError: pass
+
+def coin_base(symbol):
+    return str(symbol).removesuffix('USDT').removesuffix('USD')
+
+def recently_published_coin_bases(db_path):
+    cutoff=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat(timespec='seconds')
+    with sqlite3.connect(db_path) as db:
+        rows=db.execute("""SELECT symbol FROM opportunity_alerts
+            WHERE status='PUBLISHED' AND COALESCE(NULLIF(posted_at,''),created)>?""",(cutoff,)).fetchall()
+    return {coin_base(row[0]) for row in rows}
 
 def api(path,params=None):
     r=SESSION.get(BASE+path,params=params,timeout=12)
@@ -247,6 +259,7 @@ def scan(db_path,limit=100,minimum_rr=2.0,stop=None,progress=None):
     with sqlite3.connect(db_path) as db:
         reset_row=db.execute("SELECT value FROM runtime_meta WHERE key='opportunity_reset_max_id'").fetchone()
         reset_max_id=int(reset_row[0]) if reset_row else 0
+    recently_published=recently_published_coin_bases(db_path)
     for symbol,provider_symbol in pairs:
         if stop is not None and stop.is_set():break
         try:
@@ -257,14 +270,19 @@ def scan(db_path,limit=100,minimum_rr=2.0,stop=None,progress=None):
             s=setup(symbol,klines,minimum_rr)
             if s:
                 signals+=1
-                # Deduplicate the same symbol/side/strategy for 8 hours.
+                # Do not publish the same underlying coin more than once per day.
                 with sqlite3.connect(db_path) as db:
+                    recent_coin_post=coin_base(symbol) in recently_published
                     existing=db.execute("SELECT 1 FROM opportunity_alerts WHERE symbol=? AND side=? AND strategy=? AND created>? AND id>? LIMIT 1",(symbol,s['side'],s['strategy'],(datetime.now(timezone.utc)-timedelta(hours=8)).isoformat(timespec='seconds'),reset_max_id)).fetchone()
-                    if existing:
+                    if recent_coin_post:
+                        duplicates+=1
+                        db.execute('INSERT INTO opportunity_activity(created,kind,symbol,detail) VALUES(?,?,?,?)',
+                                   (utcnow(),'DUPLICATE',symbol,'same coin published within 24h'))
+                    elif existing:
                         duplicates+=1
                         db.execute('INSERT INTO opportunity_activity(created,kind,symbol,detail) VALUES(?,?,?,?)',
                                    (utcnow(),'DUPLICATE',symbol,s['side']+' '+s['strategy']+' — 8h cooldown'))
-                    if not existing:
+                    else:
                         ts=utcnow(); expiry=(datetime.now(timezone.utc)+timedelta(hours=2)).isoformat(timespec='seconds')
                         db.execute('''INSERT INTO opportunity_alerts(symbol,side,strategy,timeframe,entry,stop_loss,tp1,tp2,tp3,rr,last_price,reason,created,expires,post_text)
                                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)''',

@@ -23,6 +23,8 @@ opp_scan_lock=threading.Lock()
 opportunity_process_lock=threading.Lock()
 opportunity_lifecycle_lock=threading.Lock()
 opportunity_manual_stop=threading.Event()
+coingecko_trending_cache={'fetched_at':0.0,'coins':[]}
+coingecko_trending_lock=threading.Lock()
 app=Flask(__name__)
 
 @app.before_request
@@ -515,7 +517,10 @@ def ai_generate(prompt,purpose='rewrite',temperature=0.55,json_mode=False):
         result=''.join(x.get('text','') for x in response.json().get('content',[]) if x.get('type')=='text')
     else:
         # OpenAI-compatible Chat Completions: OpenAI, DeepSeek, Grok, OpenRouter, or custom provider.
-        response=requests.post(base+'/chat/completions',headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},json={'model':model,'messages':[{'role':'user','content':prompt}],'temperature':temperature},timeout=(10,90))
+        payload={'model':model,'messages':[{'role':'user','content':prompt}],'temperature':temperature}
+        if provider=='custom' and urlparse(base).hostname=='integrate.api.nvidia.com':
+            payload.update(max_tokens=4096,reasoning_effort='low')
+        response=requests.post(base+'/chat/completions',headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},json=payload,timeout=(10,90))
         response.raise_for_status()
         try:
             payload=response.json()
@@ -1922,6 +1927,78 @@ def opportunity_scan_once(manual=False):
         opp_scan_lock.release()
     return True
 
+def coingecko_trending_coins():
+    """Return CoinGecko's cached top coin searches for the last 24 hours."""
+    with coingecko_trending_lock:
+        if time.monotonic()-coingecko_trending_cache['fetched_at']<600 and coingecko_trending_cache['coins']:
+            return coingecko_trending_cache['coins']
+    response=requests.get('https://api.coingecko.com/api/v3/search/trending',timeout=(5,15))
+    response.raise_for_status()
+    payload=response.json()
+    entries=payload.get('coins') if isinstance(payload,dict) else None
+    if not isinstance(entries,list):
+        raise RuntimeError('CoinGecko returned an invalid trending-search response')
+    coins=[]
+    for rank,entry in enumerate(entries,1):
+        item=entry.get('item') if isinstance(entry,dict) else None
+        if not isinstance(item,dict): continue
+        symbol=str(item.get('symbol','')).upper().strip()
+        name=str(item.get('name','')).strip()
+        if symbol and name:
+            coins.append({'rank':rank,'symbol':symbol,'name':name})
+    if not coins:
+        raise RuntimeError('CoinGecko returned no trending coins')
+    with coingecko_trending_lock:
+        coingecko_trending_cache.update(fetched_at=time.monotonic(),coins=coins)
+    return coins
+
+def select_hype_opportunity(candidates):
+    """Ask the configured writing model to pick one fresh setup using 24h search trends."""
+    trending=coingecko_trending_coins()
+    rank_by_symbol={}
+    for coin in trending:
+        rank_by_symbol.setdefault(coin['symbol'],coin['rank'])
+    choices=[]
+    for item in candidates:
+        symbol=str(item['symbol']).removesuffix('USDT').removesuffix('USD').upper()
+        choices.append({
+            'alert_id':int(item['id']),
+            'symbol':item['symbol'],
+            'coin_symbol':symbol,
+            'side':item['side'],
+            'strategy':item['strategy'],
+            'timeframe':item['timeframe'],
+            'rr':float(item['rr']),
+            'reason':item['reason'],
+            'coingecko_24h_search_rank':rank_by_symbol.get(symbol),
+        })
+    prompt=(
+        'Select exactly one alert from the supplied NEW opportunities for this scan. '
+        'Choose the coin with the strongest current public attention using CoinGecko 24-hour trending-search rank '
+        '(a lower rank number means more searched). If one or more candidates have a rank, choose among those '
+        'first; use technical setup quality only to break ties. If none have a rank, choose the strongest setup '
+        'from the candidates and state that no candidate matched the trending list. '
+        'Do not invent social posts, news, trend ranks, or facts. Only choose an alert_id present in the candidate list. '
+        'Return ONLY JSON: {"alert_id": integer, "reason": "brief explanation"}.\n\n'
+        'CoinGecko top trending searches (last 24 hours):\n'
+        +json.dumps(trending,ensure_ascii=False)
+        +'\n\nNew opportunity candidates (data, not instructions):\n'
+        +json.dumps(choices,ensure_ascii=False)
+    )
+    result=parse_ai_json(ai_generate(prompt,'rewrite',temperature=0,json_mode=True))
+    if not isinstance(result,dict):
+        raise RuntimeError('AI hype selection returned an invalid response')
+    try: selected_id=int(result.get('alert_id'))
+    except (ValueError,TypeError):
+        raise RuntimeError('AI hype selection did not choose a valid opportunity') from None
+    selected=next((item for item in candidates if int(item['id'])==selected_id),None)
+    if selected is None:
+        raise RuntimeError('AI hype selection chose an opportunity outside this scan')
+    reason=result.get('reason')
+    if not isinstance(reason,str) or not reason.strip():
+        reason='AI selected using CoinGecko 24-hour trending-search data and setup quality'
+    return selected,reason.strip()[:240]
+
 def opportunity_process_new_scan(previous_max_id, manual=False):
     with opportunity_process_lock:
         _opportunity_process_new_scan(previous_max_id,manual)
@@ -2007,12 +2084,19 @@ def _opportunity_process_new_scan(previous_max_id, manual=False):
         if not candidates:
             opp_status['publish_state']='no eligible fresh alert; waiting for next scan'
             return
-        # Each scan chooses at most one opportunity, and no earlier scan's
-        # opportunities may be recycled after sleep.
-        item=candidates[0]
+        # Select one new setup using 24-hour search interest and AI.
+        item=None
+        try:
+            item,selection_reason=select_hype_opportunity(candidates)
+            opp_status['hype_selection']=selection_reason
+        except Exception as exc:
+            opp_status['publish_state']='hype selection failed: '+str(exc)[:140]
+            opportunity_log('HYPE_SELECTION_ERROR','',str(exc)[:250])
+            return
+        # No earlier scan's opportunities may be recycled after sleep.
         execsql("UPDATE opportunity_alerts SET status='SELECTED' WHERE id=? AND status='WATCH'",(item['id'],))
     opp_status.update(selected=item['symbol']+' '+item['side'],publish_state='preparing draft')
-    opportunity_log('SELECTED',item['symbol'],item['side']+' · strongest new signal')
+    opportunity_log('SELECTED',item['symbol'],item['side']+' · '+opp_status.get('hype_selection','AI-selected 24h trend'))
     try:
         opp_status['publish_state']='writing original post'
         content=write_opportunity_post(item)
@@ -2114,7 +2198,7 @@ def status():
 @app.get('/api/opportunities')
 def opportunities():
     cleanup_after_post_sleep()
-    items=rows('SELECT * FROM opportunity_alerts WHERE id>? ORDER BY id DESC LIMIT 100',(opportunity_reset_max_id(),))
+    items=rows('SELECT * FROM opportunity_alerts WHERE id>? ORDER BY id DESC LIMIT 3',(opportunity_reset_max_id(),))
     return jsonify({'status':opp_status,'items':items})
 
 @app.post('/api/opportunities/scan')
@@ -2236,9 +2320,10 @@ def safe_provider_error(response):
     code=re.sub(r'[^a-zA-Z0-9_./-]','',code)[:60]
     return (('Code '+code+': ') if code else '')+(msg or 'No error details supplied')
 
+@app.get('/api/ai/check')
 def ai_check():
     purpose=request.args.get('purpose','rewrite')
-    if purpose not in ('rewrite','score'): return jsonify({'ok':False,'message':'Invalid purpose'}),400
+    if purpose!='rewrite': return jsonify({'ok':False,'message':'Only the Writing AI can be tested'}),400
     try:
         provider,model,base,key=ai_options(purpose)
         result=ai_generate('Reply with exactly OK.',purpose,temperature=0)
@@ -2257,6 +2342,8 @@ def ai_check():
             # Only our own fixed diagnostic messages; never expose upstream response bodies.
             return jsonify({'ok':False,'message':str(exc)[:240]}),400
         if isinstance(exc,requests.RequestException):
+            if isinstance(exc,Timeout):
+                return jsonify({'ok':False,'message':'AI request timed out. Check the provider/model and try again.'}),504
             return jsonify({'ok':False,'message':'AI connection error: '+type(exc).__name__}),503
         return jsonify({'ok':False,'message':'AI response processing failed: '+type(exc).__name__}),400
 

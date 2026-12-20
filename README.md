@@ -15,4 +15,4 @@ AI writing is required to prepare opportunity drafts; AI scoring is not used. Us
 ## Data and deployment
 Settings and credentials are stored separately under `DATA_DIR`; SQLite data and generated charts are stored there too. Back up the entire data directory. On Railway, attach a persistent volume and set `DATA_DIR=/data` and `DASHBOARD_PASSWORD`.
 
-The scanner uses public exchange market data. The chart shows historical 1H candles; Entry, TP1–TP3 and Stop Loss are projections, not guaranteed fills or financial advice. Review posts before publishing.
+The scanner uses public exchange market data. For each scan, AI selects one new opportunity using CoinGecko's 24-hour trending-search list (search interest, not a direct social-post or news-volume measurement); if none of the candidates are on that list, the AI chooses among them by setup quality. The dashboard shows only the latest three opportunities. The chart shows historical 1H candles; Entry, TP1–TP3 and Stop Loss are projections, not guaranteed fills or financial advice. Review posts before publishing.

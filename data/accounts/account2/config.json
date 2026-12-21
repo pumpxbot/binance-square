@@ -3,5 +3,5 @@
   "square_sleep_min_minutes": 3,
   "square_sleep_max_minutes": 8,
   "opportunity_scan_interval_minutes": 5,
-  "opportunity_chart_style": 1
+  "opportunity_chart_style": "random"
 }

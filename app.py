@@ -2252,7 +2252,18 @@ def _opportunity_process_new_scan(previous_max_id, manual=False):
             return
         image_rel='opportunity_charts/alert_'+str(item['id'])+'.png'
         data_dir=account_data_dir()
-        branded.branded_chart(item,data_dir/image_rel,style=cfg().get('opportunity_chart_style',1))
+        conf=cfg()
+        chart_setting=conf.get('opportunity_chart_style',1)
+        chart_style=branded.resolve_chart_style(
+            chart_setting,
+            avoid=conf.get('last_opportunity_chart_style') if chart_setting=='random' else None,
+        )
+        branded.branded_chart(item,data_dir/image_rel,style=chart_style)
+        if chart_setting=='random':
+            with lock:
+                updated_config=cfg()
+                updated_config['last_opportunity_chart_style']=chart_style
+                account_config_path().write_text(json.dumps(updated_config,indent=2,ensure_ascii=False),encoding='utf-8')
         if (manual and rt['manual_stop'].is_set()) or (not manual and (not rt['running'] or rt['stop'].is_set())):
             return
         eid=execsql('INSERT INTO events(uid,source,author,title,body,url,created,received,coins,score,reasons,verified) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)',
@@ -2603,14 +2614,15 @@ def save_settings():
     provider=str(incoming.get('writing_provider',old.get('rewrite_provider','gemini'))).lower()
     if provider not in WRITING_PROVIDERS:
         return jsonify({'message':'Choose a supported writing AI provider'}),400
-    updated={
+    updated=dict(old)
+    updated.update({
         'square_auto_publish':incoming.get('square_auto_publish',old.get('square_auto_publish',False)),
         'square_sleep_min_minutes':incoming.get('square_sleep_min_minutes',old.get('square_sleep_min_minutes',3)),
         'square_sleep_max_minutes':incoming.get('square_sleep_max_minutes',old.get('square_sleep_max_minutes',8)),
         'opportunity_scan_interval_minutes':incoming.get('opportunity_scan_interval_minutes',old.get('opportunity_scan_interval_minutes',5)),
         'opportunity_chart_style':incoming.get('opportunity_chart_style',old.get('opportunity_chart_style',1)),
         'rewrite_provider':provider,
-    }
+    })
     if provider=='custom':
         base_url=str(incoming.get('rewrite_base_url','')).strip().rstrip('/')
         model=str(incoming.get('rewrite_model','')).strip()

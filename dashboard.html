@@ -32,7 +32,7 @@ body[data-theme="light"] .account-tab{background:#e8eef4;color:#425466}body[data
     <span id="scan-status">Waiting for scanner status…</span>
     <span id="square-status">Checking Binance connection…</span>
     <span id="accounts-summary">Checking account activity…</span>
-    <span id="sleep-timer" hidden>Sleep remaining: <b id="sleep-countdown">00:00</b></span>
+    <span id="sleep-timer" hidden>Sleep remaining: <b id="sleep-countdown">00:00</b> <button class="muted" id="stop-sleep" onclick="stopSleep()">Wake now</button></span>
   </section>
 
   <section class="panel">
@@ -155,6 +155,7 @@ async function saveBinanceKey(){const key=$('binance-key').value.trim();if(!key)
 async function installScripts(){try{setNotice('Installing official Binance scripts…');const result=await api('square/install',{method:'POST'});setNotice(result.message);await refresh()}catch(error){setNotice(error.message,true)}}
 async function startBot(){try{await api('start',{method:'POST'});await refresh()}catch(error){$('scan-status').textContent=error.message}}
 async function stopBot(){try{await api('stop',{method:'POST'});await refresh()}catch(error){$('scan-status').textContent=error.message}}
+async function stopSleep(){try{$('scan-status').textContent='Stopping Smart Sleep…';const result=await api('stop-sleep',{method:'POST'});$('scan-status').textContent=result.message;await refresh()}catch(error){$('scan-status').textContent=error.message}}
 async function scanNow(){try{$('scan-status').textContent='Scanning…';await api('opportunities/scan',{method:'POST'});setTimeout(refresh,1000);setTimeout(refresh,5000)}catch(error){$('scan-status').textContent=error.message}}
 async function publish(id){const notice=$('draft-notice-'+id);notice.textContent='Publishing…';try{const result=await api('square/publish/'+id,{method:'POST'});notice.textContent=result.message;await refresh()}catch(error){notice.textContent=error.message}}
 async function markPosted(id){const notice=$('draft-notice-'+id);notice.textContent='Saving…';try{const result=await api('square/confirm/'+id,{method:'POST'});notice.textContent=result.message;await refresh()}catch(error){notice.textContent=error.message}}

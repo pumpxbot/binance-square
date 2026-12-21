@@ -8,6 +8,23 @@ import opportunity_image as charts
 
 W=H=1200
 
+def resolve_chart_style(style,avoid=None):
+    """Resolve chart design; random mode avoids repeating the previous design."""
+    if style=='random':
+        choices=[design for design in range(1,6) if design != avoid]
+        if not choices:
+            choices=list(range(1,6))
+        return random.SystemRandom().choice(choices)
+    if isinstance(style,bool):
+        raise ValueError('Chart style must be between 1 and 5, or random')
+    try:
+        resolved=int(style)
+    except (TypeError,ValueError) as exc:
+        raise ValueError('Chart style must be between 1 and 5, or random') from exc
+    if resolved not in range(1,6):
+        raise ValueError('Chart style must be between 1 and 5, or random')
+    return resolved
+
 def f(sz,bold=False):return charts.font(sz,bold)
 def txt(d,xy,s,size,color='#ffffff',bold=False):d.text(xy,str(s),font=f(size,bold),fill=color)
 def fmt(x):return charts.fmt(float(x))
@@ -15,17 +32,7 @@ def line(d,coords,color,width=2):d.line(coords,fill=color,width=width)
 
 def branded_chart(alert,output,milestone=None,observed=None,style=1):
     output=Path(output);output.parent.mkdir(parents=True,exist_ok=True)
-    if style=='random':
-        style=random.SystemRandom().randint(1,5)
-    else:
-        if isinstance(style,bool):
-            raise ValueError('Chart style must be between 1 and 5, or random')
-        try:
-            style=int(style)
-        except (TypeError,ValueError) as exc:
-            raise ValueError('Chart style must be between 1 and 5, or random') from exc
-        if style not in range(1,6):
-            raise ValueError('Chart style must be between 1 and 5, or random')
+    style=resolve_chart_style(style)
     # Never generate synthetic candles: failures prevent misleading charts.
     provider,bars=charts.candles_for(alert['symbol'])
     bars=bars[-48:]

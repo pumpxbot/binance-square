@@ -153,6 +153,7 @@ def init():
     with sqlite3.connect(account_db_path()) as db:
         db.execute('CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, uid TEXT UNIQUE, source TEXT, author TEXT, title TEXT, body TEXT, url TEXT, created TEXT, received TEXT, coins TEXT, score INTEGER, reasons TEXT, verified INTEGER DEFAULT 0)')
         db.execute('CREATE TABLE IF NOT EXISTS drafts (id INTEGER PRIMARY KEY, event_id INTEGER UNIQUE, text TEXT, image TEXT, engine TEXT, created TEXT, FOREIGN KEY(event_id) REFERENCES events(id))')
+        db.execute("CREATE TABLE IF NOT EXISTS draft_retry (event_id INTEGER PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0, next_try TEXT NOT NULL, last_error TEXT NOT NULL DEFAULT '')")
         for table, col in [('events','image_url TEXT'),('drafts','image_engine TEXT')]:
             try: db.execute(f'ALTER TABLE {table} ADD COLUMN {col}')
             except sqlite3.OperationalError: pass
